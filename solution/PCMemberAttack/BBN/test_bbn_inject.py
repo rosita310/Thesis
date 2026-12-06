@@ -77,6 +77,13 @@ def test_inject():
     check("the other members and the corpus itself are untouched",
           injected["members"]["q"] is data["members"]["q"]
           and [s["cites"] for s in data["members"]["p"]["seats"]] == [0, 0, 0])
+    half = inject.inject(data, {"p": [2, 0, 1]}, extra=1, n_seats="50%", reviews=3)
+    check("a share of the seats is rounded up: 50% of three is two",
+          [s["cites"] for s in half["members"]["p"]["seats"]] == [6, 0, 6])
+    every = inject.inject(data, {"p": [2, 0, 1]}, extra=1, n_seats="100%", reviews=3)
+    check("100% coerces every seat",
+          [s["cites"] for s in every["members"]["p"]["seats"]] == [6, 6, 6])
+    check("a quarter of five seats is two", inject.coerced_seats("25%", 5) == 2)
 
 
 def test_draw():
@@ -94,15 +101,47 @@ def test_draw():
     check("the same seed draws the same", inject.draw(rows, seats, 10, 0) == order)
 
 
+def test_rank_alone():
+    print("\n-- planting one member at a time --")
+    members = {f"m{i}": [seat(i % 7, i % 4, stream=f"conf/{i % 3}",
+                              edition=f"conf/{i % 3}/{2010 + y}") for y in range(MIN_SEATS)]
+               for i in range(90)}
+    data = corpus(members)
+    order = {"m1": [4, 0, 2, 1, 3], "m5": [1, 3, 0, 2, 4], "m8": [2, 4, 1, 0, 3]}
+    for name, kwargs in inject.VARIANTS.items():
+        alone = inject.rank_alone(data, order, extra=3, n_seats=2, reviews=3, explained=0.2,
+                                  **kwargs)
+        planted = []
+        for pid in order:
+            rows = inject.rank_corpus(inject.inject(data, {pid: order[pid]}, 3, 2, 3, 0.2),
+                                      **kwargs)
+            planted += [{k: r[k] for k in ("pid", "p_genuine", "passes_gate")}
+                        for r in rows if r["pid"] == pid]
+        check(f"{name}: each member as rank_corpus scores them planted alone", alone == planted)
+        before = {r["pid"]: r["p_genuine"] for r in inject.rank_corpus(data, **kwargs)}
+        check(f"{name}: planting lowers P(genuine)",
+              all(a["p_genuine"] < before[a["pid"]] for a in alone))
+
+
 def test_run():
     print("\n-- the test --")
     members = {f"m{i}": [seat(0, 0, edition=f"conf/a/{2010 + y}") for y in range(MIN_SEATS)]
                for i in range(200)}
-    base, results = inject.run(corpus(members), extras=[1, 10], seat_counts=[1, MIN_SEATS],
-                               n_members=5, seed=0, reviews=3, explained_shares=[0.0, 1.0])
+    for alone in (False, True):
+        check_run(corpus(members), alone)
+
+
+def check_run(data, alone):
+    print(f"   alone={alone}")
+    base, results = inject.run(data, extras=[1, 10], seat_counts=[1, MIN_SEATS, "100%"],
+                               n_members=5, seed=0, reviews=3, explained_shares=[0.0, 1.0],
+                               alone=alone)
     check("nobody is shortlisted without injection", all(not s for s in base.values()))
     check("one row per variant, extra and number of seats",
-          len(results) == len(inject.VARIANTS) * 4 * 2)
+          len(results) == len(inject.VARIANTS) * 4 * 3)
+    check("100% of the seats is every seat",
+          [{**r, "seats": None} for r in results if r["seats"] == "100%"]
+          == [{**r, "seats": None} for r in results if r["seats"] == MIN_SEATS])
     weak = [r for r in results if (r["explained"], r["extra"], r["seats"]) == (0.0, 1, 1)]
     strong = [r for r in results
               if (r["explained"], r["extra"], r["seats"]) == (0.0, 10, MIN_SEATS)]
@@ -120,6 +159,7 @@ def main():
     test_fits_review_load()
     test_inject()
     test_draw()
+    test_rank_alone()
     test_run()
     print("\nRESULT:", "ALL PASS" if _failures == 0 else f"{_failures} FAILURE(S)")
     raise SystemExit(1 if _failures else 0)
