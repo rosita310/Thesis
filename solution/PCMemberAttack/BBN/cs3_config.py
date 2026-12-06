@@ -117,14 +117,18 @@ WATCH_PIDS = ["n/GonzaloNavarro"]   # always printed with their rank: Westerbaan
 # A coerced seat: the member reviews REVIEWS_PER_PAPER * papers / pc_size papers of the
 # edition, rounded up, and each of those cites `extra` more of the member's works.
 REVIEWS_PER_PAPER = 3
-INJECT_EXTRA = [1, 2, 3, 5]
-INJECT_SEATS = [1, 2, 3]     # coerced seats per member
+INJECT_EXTRA = [1, 2, 3, 5, 10, 20]
+# Coerced seats per member: a number, or a share of the member's seats, rounded up.
+INJECT_SEATS = [1, 2, 3, "25%", "50%", "100%"]
 # The planted citations count as unexplained (CHECK_CITING_AUTHORS), or are explained as often
 # as the real ones that no co-author explains: cites elsewhere / (cites elsewhere +
 # unexplained) in the summary of --stage authors.
 INJECT_EXPLAINED = [0.0, 0.54]
 INJECT_MEMBERS = 500         # drawn from the scored members that no variant shortlists
 INJECT_SEED = 1
+# Plant one member at a time, so that the planted seats in the baseline are as rare as real
+# coerced seats would be. False plants all INJECT_MEMBERS at once.
+INJECT_ALONE = True
 
 # ---------------------------------------------------------------------------
 # The sensitivity analysis (bbn_report.py)

@@ -18,9 +18,10 @@ import random
 import statistics
 from collections import defaultdict
 
-from bbn_infer import corpus_path_argument, load_corpus, rank_corpus, surplus_bin
-from cs3_config import (INJECT_EXPLAINED, INJECT_EXTRA, INJECT_MEMBERS, INJECT_SEATS,
-                        INJECT_SEED,
+from bbn_infer import (classify, corpus_path_argument, load_corpus, manip_dist, passes_gate,
+                       rank_corpus, score_member, state_counts, surplus_bin)
+from cs3_config import (DEPTH_EDGE, INJECT_ALONE, INJECT_EXPLAINED, INJECT_EXTRA,
+                        INJECT_MEMBERS, INJECT_SEATS, INJECT_SEED, MANIP_DEEP, MANIP_DIST,
                         REVIEWS_PER_PAPER, SHORTLIST_THRESHOLD, STATES, SURPLUS_EDGES)
 
 VARIANTS = {"depth": {}, "no depth": {"depth_edge": math.inf, "manip_deep": 0.0}}
@@ -41,18 +42,47 @@ def coerce(seat, extra, reviews=REVIEWS_PER_PAPER, explained=0.0) -> dict:
             "citing": seat["citing"] + new_citing, "cites_gate": seat["cites_gate"] + k * extra}
 
 
+def coerced_seats(n_seats, n) -> int:
+    """How many of a member's n seats are coerced: `n_seats`, or a share of the n such as
+    '50%', rounded up."""
+    if isinstance(n_seats, str):
+        return math.ceil(int(n_seats.rstrip("%")) * n / 100)
+    return n_seats
+
+
 def inject(data, order, extra, n_seats, reviews=REVIEWS_PER_PAPER, explained=0.0) -> dict:
-    """The corpus with the first `n_seats` seats in `order` (pid -> seat indexes) of every
-    member in it coerced."""
+    """The corpus with the first `n_seats` seats (a number, or a share such as '50%') in
+    `order` (pid -> seat indexes) of every member in it coerced."""
     members = dict(data["members"])
     for pid, indexes in order.items():
         member = members[pid]
         seats = list(member["seats"])
-        for i in indexes[:n_seats]:
+        for i in indexes[:coerced_seats(n_seats, len(indexes))]:
             seats[i] = coerce(seats[i], extra, reviews, explained)
         members[pid] = {**member, "seats": seats, "cites_gate_max": max(
             member["cites_gate_max"], *(s["cites_gate"] for s in seats))}
     return {**data, "members": members}
+
+
+def rank_alone(data, order, extra, n_seats, reviews=REVIEWS_PER_PAPER, explained=0.0,
+               depth_edge=DEPTH_EDGE, manip_deep=MANIP_DEEP) -> list[dict]:
+    """For each member in `order`, their row of rank_corpus (pid, p_genuine, passes_gate) on
+    the corpus with only them coerced. Their own seats never count in their baseline, so the
+    baseline is that of `data` with their seats swapped for the coerced ones."""
+    def states(seats):
+        return state_counts(classify(s, depth_edge=depth_edge) for s in seats)
+    counts = states(s for member in data["members"].values() for s in member["seats"])
+    manip = manip_dist(MANIP_DIST, manip_deep)
+    rows = []
+    for pid, indexes in order.items():
+        member = inject({"members": {pid: data["members"][pid]}}, {pid: indexes}, extra,
+                        n_seats, reviews, explained)["members"][pid]
+        seats = [classify(s, depth_edge=depth_edge) for s in member["seats"]]
+        old, new = states(data["members"][pid]["seats"]), state_counts(seats)
+        swapped = {cell: counts[cell] - old[cell] + new[cell] for cell in new}
+        rows.append({"pid": pid, "p_genuine": score_member(seats, swapped, manip=manip)[0],
+                     "passes_gate": passes_gate(member)})
+    return rows
 
 
 def fits_review_load(data, reviews=REVIEWS_PER_PAPER,
@@ -86,9 +116,10 @@ def draw(rows_of, seats_of, n_members=INJECT_MEMBERS, seed=INJECT_SEED) -> dict:
 
 def run(data, variants=VARIANTS, extras=INJECT_EXTRA, seat_counts=INJECT_SEATS,
         n_members=INJECT_MEMBERS, seed=INJECT_SEED, reviews=REVIEWS_PER_PAPER,
-        explained_shares=INJECT_EXPLAINED):
+        explained_shares=INJECT_EXPLAINED, alone=INJECT_ALONE):
     """(the shortlist of every variant without injection, one result row per explained
-    share, extra, number of coerced seats and variant)."""
+    share, extra, number of coerced seats and variant). `alone` plants one member at a time
+    and leaves others_shortlisted empty."""
     base = {name: rank_corpus(data, **kwargs) for name, kwargs in variants.items()}
     order = draw(base, {pid: m["seats"] for pid, m in data["members"].items()}, n_members, seed)
     loads = [review_load(data["members"][pid]["seats"][indexes[0]], reviews)
@@ -97,16 +128,18 @@ def run(data, variants=VARIANTS, extras=INJECT_EXTRA, seat_counts=INJECT_SEATS,
     for explained in explained_shares:
         for extra in extras:
             for n_seats in seat_counts:
-                injected = inject(data, order, extra, n_seats, reviews, explained)
+                injected = None if alone else inject(data, order, extra, n_seats, reviews,
+                                                     explained)
                 for name, kwargs in variants.items():
-                    rows = rank_corpus(injected, **kwargs)
+                    rows = (rank_alone(data, order, extra, n_seats, reviews, explained, **kwargs)
+                            if alone else rank_corpus(injected, **kwargs))
                     gated, ungated = shortlisted(rows), shortlisted(rows, gated=False)
                     results.append({
                         "variant": name, "explained": explained, "extra": extra,
                         "seats": n_seats, "members": len(order),
                         "shortlisted": len(gated & order.keys()),
                         "shortlisted_ungated": len(ungated & order.keys()),
-                        "others_shortlisted": len(gated - order.keys()),
+                        "others_shortlisted": "" if alone else len(gated - order.keys()),
                         "median_injected": (round(statistics.median(loads) * extra
                                                   * (1 - explained), 1) if loads else 0),
                     })
@@ -131,7 +164,8 @@ def main():
     data = load_corpus(in_path)
     base, results = run(data)
     print(f"{INJECT_MEMBERS} members, seed {INJECT_SEED}, {REVIEWS_PER_PAPER} reviews per "
-          f"paper; injected: the median planted citations that count in a coerced seat")
+          f"paper; injected: the median planted citations that count in a coerced seat"
+          + ("; planted one member at a time" if INJECT_ALONE else ""))
     print_results(base, results)
     loads = [review_load(seat) for member in data["members"].values() for seat in member["seats"]]
     print(f"\nreview load: median {statistics.median(loads):g}, "
