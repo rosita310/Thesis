@@ -115,14 +115,14 @@ def test_load_rule():
     print("\n-- the load rule --")
     loads = extract.paper_loads(["A", "B", "C"])
     check("3 co-authors get 1/3 each", all(approx(v, 1 / 3) for v in loads.values()))
-    check("a solo paper creates no node at all", extract.paper_loads([]) == {})
+    check("a solo paper creates no co-authorship at all", extract.paper_loads([]) == {})
     check("a co-author listed twice takes one share, not two",
           approx(sum(extract.paper_loads(["A", "A", "B"]).values()), 1.0)
           and approx(extract.paper_loads(["A", "A", "B"])["A"], 0.5))
 
 
 def test_classify():
-    print("\n-- the state of a co-authorship --")
+    print("\n-- the collaboration class of a co-authorship --")
     check("no outside tie, 2 shared in-journal papers -> `repeated`",
           extract.classify(n_outside=0, n_inside=2) == "repeated")
     check("no outside tie, 1 shared paper -> `single`",
@@ -364,7 +364,7 @@ def test_scan_signatures():
 
 # --- stage corpus -----------------------------------------------------------------
 
-def suspect_rows():
+def own_journal_rows():
     """E wrote two papers in journal J: P1 with A and B, P2 with A alone."""
     row = lambda co, rec, load: {
         "editor_id": "E", "journal": "J", "coauthor_id": co, "coauthor_name": co,
@@ -372,12 +372,12 @@ def suspect_rows():
     return [row("A", "P1", "0.5"), row("B", "P1", "0.5"), row("A", "P2", "1.0")]
 
 
-def test_build_nodes():
-    """The whole per-node pipeline on a hand-checked case. A also co-published
+def test_build_traces():
+    """The whole per-co-authorship pipeline on a hand-checked case. A also co-published
     with E at a conference; B never did."""
-    print("\n-- build_nodes --")
+    print("\n-- build_traces --")
     mapping = {"J": ["jkey"]}
-    rows = suspect_rows()
+    rows = own_journal_rows()
     # A has a long record, so `established`; B has published only the one shared
     # paper, so `junior` -- the two land in different career stages of the baseline.
     pubs = {
@@ -387,37 +387,37 @@ def test_build_nodes():
                 for i in range(extract.JUNIOR_MAX_PUBS)},
         "B": {JKEY + "P1"},
     }
-    nodes = extract.build_nodes(rows, pubs, mapping, controlled_of={},
+    traces = extract.build_traces(rows, pubs, mapping, controlled_of={},
                                 publisher_of={"J": "acm"})
-    a_node, b_node = nodes["E||J||A"], nodes["E||J||B"]
-    check("a node carries its journal's publisher", a_node["publisher"] == "acm")
-    check("A's load is 0.5 + 1.0 = 1.5", approx(a_node["load"], 1.5))
-    check("B's load is 0.5", approx(b_node["load"], 0.5))
+    a_trace, b_trace = traces["E||J||A"], traces["E||J||B"]
+    check("a co-authorship carries its journal's publisher", a_trace["publisher"] == "acm")
+    check("A's paper count is 0.5 + 1.0 = 1.5", approx(a_trace["paper_count"], 1.5))
+    check("B's paper count is 0.5", approx(b_trace["paper_count"], 0.5))
     check("A is `outside_1` (one shared SIGMOD paper, no more)",
-          a_node["state"] == "outside_1")
+          a_trace["collab_class"] == "outside_1")
     check("B is `single` (one shared paper, nothing else)",
-          b_node["state"] == "single")
+          b_trace["collab_class"] == "single")
     check("A's 2 shared in-journal papers are counted",
-          a_node["n_shared_inside"] == 2)
+          a_trace["n_shared_inside"] == 2)
     check("B's short record makes B a junior co-author",
-          b_node["career_stage"] == "junior")
+          b_trace["career_stage"] == "junior")
     check("A's long record makes A an established co-author",
-          a_node["career_stage"] == "established")
+          a_trace["career_stage"] == "established")
     check(f"B, whose whole record is the shared paper, has a record shorter than "
           f"{extract.COAUTHOR_MIN_PUBS} and leaves the evidence; A stays",
-          b_node["benign_reason"] == "short_record" and a_node["benign_reason"] == "")
+          b_trace["exclusion"] == "short_record" and a_trace["exclusion"] == "")
 
     # With years: A's first paper with E is X (2014), and A's other papers come later.
     year_of = {JKEY + "P1": "2015", JKEY + "P2": "2016", CONF + "X": "2014"}
     year_of.update({f"https://dblp.org/rec/conf/other/A{i}": "2020"
                     for i in range(extract.JUNIOR_MAX_PUBS)})
-    dated = extract.build_nodes(rows, pubs, mapping, controlled_of={}, year_of=year_of)
+    dated = extract.build_traces(rows, pubs, mapping, controlled_of={}, year_of=year_of)
     check("A, established today, was junior at the first paper with E",
           dated["E||J||A"]["career_stage"] == "junior"
           and dated["E||J||A"]["coauthor_pubs_before"] == 0
           and dated["E||J||A"]["coauthor_pubs"] == len(pubs["A"]))
     check("A's first year is that of X, the earliest paper shared with E",
-          dated["E||J||A"]["first_year"] == 2014 and nodes["E||J||A"]["first_year"] is None)
+          dated["E||J||A"]["first_year"] == 2014 and traces["E||J||A"]["first_year"] is None)
     check("pubs_before counts only earlier years, not the same year",
           extract.pubs_before({"a", "b", "c", "d"}, {"c"},
                               {"a": "2010", "b": "2014", "c": "2014"}) == 1)
@@ -428,41 +428,41 @@ def test_build_nodes():
     strict_pubs = dict(pubs)
     strict_pubs["B"] = {JKEY + "P1", "https://dblp.org/rec/journals/mine/Z"}
     strict_pubs["E"] = pubs["E"] | {"https://dblp.org/rec/journals/mine/Z"}
-    strict = extract.build_nodes(rows, strict_pubs, mapping,
+    strict = extract.build_traces(rows, strict_pubs, mapping,
                                  controlled_of={"E": {"jkey", "mine"}})
     check("a tie in another venue the editor controls is outside by default",
-          strict["E||J||B"]["state"] == "outside_1")
-    check("...but the strict count, which bbn_report re-states from, excludes it",
+          strict["E||J||B"]["collab_class"] == "outside_1")
+    check("...but the strict count, which bbn_report reclassifies from, excludes it",
           strict["E||J||B"]["n_shared_outside_strict"] == 0
           and extract.classify(0, strict["E||J||B"]["n_shared_inside"]) == "single")
 
-    thin = extract.build_nodes(rows, {"E": set(), "A": set(), "B": set()}, mapping, {})
-    check("suspect papers count as shared even if the dump pass missed them",
+    thin = extract.build_traces(rows, {"E": set(), "A": set(), "B": set()}, mapping, {})
+    check("own-journal papers count as shared even if the dump pass missed them",
           thin["E||J||A"]["n_shared_inside"] == 2
-          and thin["E||J||A"]["state"] == "repeated")
-    check("without a year in the dump, the first year is that of the suspect rows",
-          extract.build_nodes([{**r, "year": "2019"} for r in rows], pubs, mapping,
+          and thin["E||J||A"]["collab_class"] == "repeated")
+    check("without a year in the dump, the first year is that of the own-journal rows",
+          extract.build_traces([{**r, "year": "2019"} for r in rows], pubs, mapping,
                               {})["E||J||A"]["first_year"] == 2019)
 
     check("the baseline records the journal's publisher",
-          extract.baseline_counts(nodes)["J"]["publisher"] == "acm")
-    base = extract.baseline_counts(nodes)["J"]["baseline_counts"]
-    check("the baseline is weighted by load (A contributes 1.5 to `outside_1`)",
+          extract.baseline_counts(traces)["J"]["publisher"] == "acm")
+    base = extract.baseline_counts(traces)["J"]["baseline_counts"]
+    check("the baseline is weighted by paper count (A contributes 1.5 to `outside_1`)",
           approx(base["established"]["outside_1"], 1.5))
     check("the baseline puts B's 0.5 on `single` in the junior career stage",
           approx(base["junior"]["single"], 0.5))
-    check("every state is present in every career stage, at 0 where nothing landed",
-          set(base["junior"]) == set(extract.STATES) and base["junior"]["repeated"] == 0.0)
-    check("index_by_editor lists an editor's node ids",
-          dict(extract.index_by_editor(nodes)) == {"E": ["E||J||A", "E||J||B"]})
+    check("every class is present in every career stage, at 0 where nothing landed",
+          set(base["junior"]) == set(extract.CLASSES) and base["junior"]["repeated"] == 0.0)
+    check("index_by_editor lists an editor's co-authorship ids",
+          dict(extract.index_by_editor(traces)) == {"E": ["E||J||A", "E||J||B"]})
 
 
-def test_pool_stats():
-    """A's record: the two suspect papers with E (P1 with B, P2), a conference paper
+def test_habit_counts():
+    """A's record: the two own-journal papers with E (P1 with B, P2), a conference paper
     with B, two papers with C, one with D, one more with E elsewhere, and one paper
     above MAX_AUTHORS with F. B's record: P1 and the conference paper."""
-    print("\n-- pool stats: the co-author's own network without E and the evidence --")
-    rows = suspect_rows()
+    print("\n-- habit counts: the co-author's own network without E and the evidence --")
+    rows = own_journal_rows()
     big = [f"x{i}" for i in range(extract.MAX_AUTHORS)] + ["A", "F"]
     authors_of = {JKEY + "P1": ["E", "A", "B"], JKEY + "P2": ["E", "A"],
                   CONF + "X1": ["A", "B"], CONF + "X2": ["A", "C"], CONF + "X3": ["A", "C"],
@@ -471,60 +471,62 @@ def test_pool_stats():
     check("A's network: E 3, B 2, C 2, D 1, and nobody from the oversized paper",
           dict(depth["A"]) == {"E": 3, "B": 2, "C": 2, "D": 1})
 
-    papers = extract.node_papers(rows)
-    check("node_papers gives each node its own papers",
+    papers = extract.trace_papers(rows)
+    check("trace_papers gives each co-authorship its own papers",
           papers == {"E||J||A": {JKEY + "P1", JKEY + "P2"}, "E||J||B": {JKEY + "P1"}})
-    check("node_key is the id build_nodes gives the node",
-          extract.node_key("E", "J", "A") == "E||J||A")
+    check("trace_key is the id build_traces gives the co-authorship",
+          extract.trace_key("E", "J", "A") == "E||J||A")
 
-    n, k = extract.pool_stats("A", "E", depth["A"], papers["E||J||A"], authors_of)
+    n, k = extract.habit_counts("A", "E", depth["A"], papers["E||J||A"], authors_of)
     check(f"E is left out and P1 no longer ties A to B twice: n=3 (B, C, D), k=2 (B, D) "
           f"(got n={n}, k={k})", (n, k) == (3, 2))
     check("without taking the evidence out, B would count as a repeat collaborator",
-          extract.pool_stats("A", "E", depth["A"], set(), authors_of) == (3, 1))
+          extract.habit_counts("A", "E", depth["A"], set(), authors_of) == (3, 1))
     check("without leaving out the editor, E would count as a collaborator",
-          extract.pool_stats("A", "nobody", depth["A"], papers["E||J||A"], authors_of)
+          extract.habit_counts("A", "nobody", depth["A"], papers["E||J||A"], authors_of)
           == (4, 3))
     check("a collaborator met only on the evidence papers leaves the network",
-          extract.pool_stats("B", "E", depth["B"], papers["E||J||B"], authors_of) == (1, 1)
-          and extract.pool_stats("B", "E", {"E": 1, "A": 1}, papers["E||J||B"],
+          extract.habit_counts("B", "E", depth["B"], papers["E||J||B"], authors_of) == (1, 1)
+          and extract.habit_counts("B", "E", {"E": 1, "A": 1}, papers["E||J||B"],
                                  authors_of) == (0, 0))
     missed = {**authors_of, JKEY + "P1": ["E", "B"]}
     check("an evidence paper whose author list misses the co-author takes nothing out",
-          extract.pool_stats("A", "E", depth["A"], papers["E||J||A"], missed) == (3, 1))
-    check("an unknown co-author has an empty pool",
-          extract.pool_stats("Z", "E", {}, {JKEY + "P1"}, authors_of) == (0, 0))
+          extract.habit_counts("A", "E", depth["A"], papers["E||J||A"], missed) == (3, 1))
+    check("an unknown co-author has no collaborators",
+          extract.habit_counts("Z", "E", {}, {JKEY + "P1"}, authors_of) == (0, 0))
 
-    nodes = extract.build_nodes(rows, {}, {"J": ["jkey"]}, {})
-    check("build_nodes leaves the pool stats empty until the networks are read",
-          all(n["pool_n"] is None and n["pool_oneoffs"] is None for n in nodes.values()))
-    extract.annotate_pools(nodes, papers, depth, authors_of)
-    check("annotate_pools fills them in per node",
-          (nodes["E||J||A"]["pool_n"], nodes["E||J||A"]["pool_oneoffs"]) == (3, 2)
-          and (nodes["E||J||B"]["pool_n"], nodes["E||J||B"]["pool_oneoffs"]) == (1, 1))
+    traces = extract.build_traces(rows, {}, {"J": ["jkey"]}, {})
+    check("build_traces leaves the habit counts empty until the networks are read",
+          all(n["n_collaborators"] is None and n["n_single_collaborators"] is None
+              for n in traces.values()))
+    extract.annotate_habits(traces, papers, depth, authors_of)
+    def counts(trace):
+        return trace["n_collaborators"], trace["n_single_collaborators"]
+    check("annotate_habits fills them in per co-authorship",
+          counts(traces["E||J||A"]) == (3, 2) and counts(traces["E||J||B"]) == (1, 1))
 
 
-def test_benign():
-    print("\n-- benign-by-construction nodes --")
-    check("a pair whose every shared paper is front matter is benign",
-          extract.benign_reason({"on_board": False, "n_papers": 2,
+def test_exclusion():
+    print("\n-- excluded co-authorships --")
+    check("a pair whose every shared paper is front matter is excluded",
+          extract.exclusion({"on_board": False, "n_papers": 2,
                                  "n_front_matter": 2}, 10) == "front_matter")
     check("one real paper alongside an editorial keeps the pair as evidence",
-          extract.benign_reason({"on_board": False, "n_papers": 2,
+          extract.exclusion({"on_board": False, "n_papers": 2,
                                  "n_front_matter": 1}, 10) == "")
-    check("a co-author on the same board is benign whatever they wrote",
-          extract.benign_reason({"on_board": True, "n_papers": 3,
+    check("a co-author on the same board is excluded whatever they wrote",
+          extract.exclusion({"on_board": True, "n_papers": 3,
                                  "n_front_matter": 0}, 10) == "board_member")
     check("board membership is reported ahead of front matter",
-          extract.benign_reason({"on_board": True, "n_papers": 1,
+          extract.exclusion({"on_board": True, "n_papers": 1,
                                  "n_front_matter": 1}, 10) == "board_member")
     plain = {"on_board": False, "n_papers": 1, "n_front_matter": 0}
-    check("an ordinary pair is not benign", extract.benign_reason(plain, 10) == "")
-    check(f"a co-author with fewer than {extract.COAUTHOR_MIN_PUBS} publications is benign",
-          extract.benign_reason(plain, extract.COAUTHOR_MIN_PUBS - 1) == "short_record"
-          and extract.benign_reason(plain, extract.COAUTHOR_MIN_PUBS) == "")
+    check("an ordinary pair is not excluded", extract.exclusion(plain, 10) == "")
+    check(f"a co-author with fewer than {extract.COAUTHOR_MIN_PUBS} publications is excluded",
+          extract.exclusion(plain, extract.COAUTHOR_MIN_PUBS - 1) == "short_record"
+          and extract.exclusion(plain, extract.COAUTHOR_MIN_PUBS) == "")
     check("board membership is reported ahead of a short record",
-          extract.benign_reason({**plain, "on_board": True}, 1) == "board_member")
+          extract.exclusion({**plain, "on_board": True}, 1) == "board_member")
 
 
 def test_editor_diagnostics_and_inout():
@@ -577,33 +579,33 @@ def test_editor_diagnostics_and_inout():
                                authors_of_pub, year_of)
           == [{"year": 2012, "x": 2, "y": 0}])
 
-    nodes = {"E||J1||A": {"editor_id": "E", "coauthor_id": "A"},
+    traces = {"E||J1||A": {"editor_id": "E", "coauthor_id": "A"},
              "E||J1||B": {"editor_id": "E", "coauthor_id": "B"}}
     papers = [{"editor_id": "E", "journal": "J1"},
               {"editor_id": "https://dblp.org/pid/z", "journal": "J1"}]
     windows = {("J1", "E"): (2010, 2015)}
-    diag = extract.editor_diagnostics({"E": list(nodes)}, {"E": "Ed"}, papers,
+    diag = extract.editor_diagnostics({"E": list(traces)}, {"E": "Ed"}, papers,
                                       {"E": set(authors_of_pub)}, mapping, authors_of_pub,
                                       year_of, windows)
-    check("every editor with a suspect paper is described, in a fixed order",
+    check("every editor with an own-journal paper is described, in a fixed order",
           list(diag) == ["E", "https://dblp.org/pid/z"])
-    check("the editor's suspect papers and whole-career outside publications are counted",
+    check("the editor's own-journal papers and whole-career outside publications are counted",
           diag["E"]["n_pubs_outside_journal"] == 4
-          and diag["E"]["n_suspect_papers"] == 1)
+          and diag["E"]["n_own_journal_papers"] == 1)
     check("the gate points are the years within the editor's board windows",
           diag["E"]["inout_points"] == [{"year": 2010, "x": 0, "y": 1},
                                         {"year": 2012, "x": 2, "y": 0},
                                         {"year": 2015, "x": 0, "y": 1}])
     check("a seat without a window gets no gate point",
-          extract.editor_diagnostics({"E": list(nodes)}, {}, papers,
+          extract.editor_diagnostics({"E": list(traces)}, {}, papers,
                                      {"E": set(authors_of_pub)}, mapping, authors_of_pub,
                                      year_of, {})["E"]["inout_points"] == [])
     check("a PID-identified editor is flagged as such, a named one is not",
           diag["https://dblp.org/pid/z"]["is_pid"] and not diag["E"]["is_pid"])
-    check("an editor with no node still keeps their paper count",
-          diag["https://dblp.org/pid/z"]["n_suspect_papers"] == 1)
+    check("an editor with no co-authorship still keeps their paper count",
+          diag["https://dblp.org/pid/z"]["n_own_journal_papers"] == 1)
     check("the gate points are None when no author lists were collected",
-          extract.editor_diagnostics({"E": list(nodes)}, {}, papers, {},
+          extract.editor_diagnostics({"E": list(traces)}, {}, papers, {},
                                      mapping, {}, {}, windows)["E"]["inout_points"] is None)
 
 
@@ -628,9 +630,9 @@ def main():
     test_dated_issues_and_collector()
     test_board_terms_and_control()
     test_scan_signatures()
-    test_build_nodes()
-    test_pool_stats()
-    test_benign()
+    test_build_traces()
+    test_habit_counts()
+    test_exclusion()
     test_editor_diagnostics_and_inout()
     test_issue_year()
     print("\nRESULT:", "ALL PASS" if _failures == 0 else f"{_failures} FAILURE(S)")

@@ -1,8 +1,8 @@
 """
 Within-paper placebo: do editors look different from the other authors of their
-own suspect papers?
+own-journal papers?
 
-On every suspect paper, each statistic is computed for the editor and again for
+On every own-journal paper, each statistic is computed for the editor and again for
 every author who is not on the board, as if that author were the editor. If
 board membership changed nothing, the editor would look like these stand-ins.
 
@@ -40,7 +40,7 @@ from dblp_extract import as_bool, load_mapping, pct, read_csv
 P_LEVELS = (0.01, 0.05, 0.10, 0.25)   # p-value levels of the per-editor test report
 
 class Pool(NamedTuple):
-    """One suspect paper x editor. `signers[0]` is the editor, the rest are non-board signers."""
+    """One own-journal paper x editor. `signers[0]` is the editor, the rest are non-board signers."""
     editor: str
     rec_key: str
     journal: str
@@ -48,21 +48,21 @@ class Pool(NamedTuple):
     signers: list
 
 
-def suspect_pools(in_dir, mapping, roster, articles, signatures) -> list[Pool]:
-    """A Pool for every (non-front-matter suspect paper x editor) with enough signers.
+def own_journal_pools(in_dir, mapping, roster, articles, signatures) -> list[Pool]:
+    """A Pool for every (non-front-matter own-journal paper x editor) with enough signers.
 
     `roster` maps a journal to the BoardIndex of every name on its board.
     """
     sigs = defaultdict(list)
     for s in signatures:
         sigs[s["rec_key"]].append(s)
-    suspects = defaultdict(set)
+    own_journal = defaultdict(set)
     for p in read_csv(in_dir / "suspect_papers.csv"):
         if not as_bool(p.get("front_matter")):
-            suspects[p["rec_key"]].add(p["editor_id"])
+            own_journal[p["rec_key"]].add(p["editor_id"])
 
     pools, skipped = [], 0
-    for rec_key, editors in suspects.items():
+    for rec_key, editors in own_journal.items():
         article = articles.get(rec_key)
         if not article:
             skipped += 1
@@ -84,7 +84,7 @@ def suspect_pools(in_dir, mapping, roster, articles, signatures) -> list[Pool]:
             if len(signers) >= 3:
                 pools.append(Pool(editor, rec_key, journal, keys, signers))
     if skipped:
-        print(f"  ({skipped} suspect papers skipped: no article or no journal key)")
+        print(f"  ({skipped} own-journal papers skipped: no article or no journal key)")
     return pools
 
 
@@ -390,10 +390,10 @@ def main():
     roster = {journal: BoardIndex(names, people) for journal, names in roster.items()}
 
     print("=== WITHIN-PAPER PLACEBO ===")
-    pools = suspect_pools(in_dir, mapping, roster, articles, signatures)
+    pools = own_journal_pools(in_dir, mapping, roster, articles, signatures)
     units = venue_units(pools, pubs_of)
     prolific = sum(1 for u in units if u["editor_is_most_prolific"])
-    print(f"  units (suspect paper x editor) {len(units)}")
+    print(f"  units (own-journal paper x editor) {len(units)}")
     print(f"  the editor is the most prolific signer on {prolific} of them "
           f"({pct(prolific, len(units))})")
 

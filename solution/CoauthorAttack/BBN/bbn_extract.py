@@ -4,8 +4,8 @@ of every publisher in PUBLISHERS, our journals' slice of the DBLP dump
 (dblp_extract.py) and further passes over the dump.
 
     python bbn_extract.py --stage pairs
-        Suspect papers, their co-authorships, board terms, the pre-board
-        control and the people whose full record is needed. The only stage that
+        Own-journal papers (suspect_papers.csv), their co-authorships, board terms,
+        the pre-board control and the people whose full record is needed. The only stage that
         reads the database.
     python bbn_extract.py --stage coauthors
         Dump pass: every publication of those people.
@@ -13,7 +13,7 @@ of every publisher in PUBLISHERS, our journals' slice of the DBLP dump
         Dump pass: authors of every publication of the editors, and the year of
         every publication the coauthors pass found.
     python bbn_extract.py --stage signer_authors
-        Dump pass: authors of every publication of the suspect papers' signers:
+        Dump pass: authors of every publication of the own-journal papers' signers:
         the co-authors' own networks.
     python bbn_extract.py --stage corpus
         Writes bbn/bbn_cs2_corpus.json.
@@ -35,9 +35,9 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from cs2_config import (BBN_DIR, COAUTHOR_MIN_PUBS, DUMP_PATH, ENV_PATH, JUNIOR_MAX_PUBS,
-                        MAX_AUTHORS, OUTSIDE_BANDS, OUTSIDE_STATES, PUBLISHERS, REPEATED_MIN, REPORTS_DIR,
-                        STATES)
+from cs2_config import (BBN_DIR, CLASSES, COAUTHOR_MIN_PUBS, DUMP_PATH, ENV_PATH,
+                        JUNIOR_MAX_PUBS, MAX_AUTHORS, OUTSIDE_BANDS, OUTSIDE_CLASSES, PUBLISHERS,
+                        REPEATED_MIN, REPORTS_DIR)
 from dblp_extract import (
     PROGRESS_EVERY, P_SIG_CREATOR, P_SIG_NAME, P_SIG_ORDINAL,
     P_SIG_PUBLICATION, P_YEAR, SIG_PREDS, TABLE_BOARD, TABLE_ISSUES, as_bool, connect,
@@ -163,9 +163,9 @@ def band_of(n: int, edges) -> int:
 
 
 def classify(n_outside: int, n_inside: int, repeated_min: int = REPEATED_MIN) -> str:
-    """The state of one co-authorship, strongest evidence first."""
+    """The collaboration class t of one co-authorship, strongest evidence first."""
     if n_outside > 0:
-        return OUTSIDE_STATES[band_of(n_outside, OUTSIDE_BANDS)]
+        return OUTSIDE_CLASSES[band_of(n_outside, OUTSIDE_BANDS)]
     return "repeated" if n_inside >= repeated_min else "single"
 
 
@@ -193,7 +193,7 @@ def publications_of(path) -> dict[str, set[str]]:
 
 
 # ---------------------------------------------------------------------------
-# The co-author's one-off habit, from their own collaboration network
+# The co-author's single habit, from their own collaboration network
 # ---------------------------------------------------------------------------
 
 def read_authors(path) -> dict[str, list[str]]:
@@ -244,29 +244,25 @@ def collaboration_networks(path, wanted: set, with_venues=False) -> tuple[dict, 
     return networks_from(read_authors(path), wanted, with_venues)
 
 
-def node_key(editor_id: str, journal: str, coauthor_id: str) -> str:
-    """The id of the node of one (editor, journal, co-author)."""
+def trace_key(editor_id: str, journal: str, coauthor_id: str) -> str:
+    """The id of the co-authorship of one (editor, journal, co-author)."""
     return f"{editor_id}||{journal}||{coauthor_id}"
 
 
-def node_papers(rows) -> dict[str, set]:
-    """node id -> the papers of that node: its evidence."""
+def trace_papers(rows) -> dict[str, set]:
+    """co-authorship id -> its own-journal papers."""
     papers = defaultdict(set)
     for row in rows:
-        papers[node_key(row["editor_id"], row["journal"], row["coauthor_id"])].add(
+        papers[trace_key(row["editor_id"], row["journal"], row["coauthor_id"])].add(
             row["rec_key"])
     return papers
 
 
-def pool_stats(coauthor_id, editor_id, collaborators: dict, own_papers,
+def habit_counts(coauthor_id, editor_id, collaborators: dict, own_papers,
                authors_of: dict) -> tuple[int, int]:
-    """(n, k) of the co-author's own network: n collaborators, k of them with whom
-    the co-author shares exactly one publication.
-
-    The editor is left out, and so is what the node's own papers (`own_papers`, its
-    evidence) add to the network, so the habit is measured on the rest of the
-    co-author's record. `collaborators` is the co-author's network from networks_from.
-    """
+    """(n_A, k_A): the co-author's collaborators, and those with whom they share exactly
+    one publication, without the editor and without what `own_papers` add.
+    `collaborators` is the co-author's network from networks_from."""
     taken_out = Counter()
     for rec in own_papers:
         ids = counted_authors(authors_of.get(rec, ()))
@@ -282,13 +278,13 @@ def pool_stats(coauthor_id, editor_id, collaborators: dict, own_papers,
     return n, k
 
 
-def annotate_pools(nodes: dict, papers: dict, depth: dict, authors_of: dict) -> None:
-    """Add `pool_n` and `pool_oneoffs` (pool_stats) to every node; `papers` maps a
-    node id to its own papers (node_papers)."""
-    for node_id, node in nodes.items():
-        node["pool_n"], node["pool_oneoffs"] = pool_stats(
-            node["coauthor_id"], node["editor_id"], depth.get(node["coauthor_id"], {}),
-            papers.get(node_id, ()), authors_of)
+def annotate_habits(traces: dict, papers: dict, depth: dict, authors_of: dict) -> None:
+    """Add `n_collaborators` and `n_single_collaborators` (habit_counts) to every
+    co-authorship; `papers` comes from trace_papers."""
+    for trace_id, trace in traces.items():
+        trace["n_collaborators"], trace["n_single_collaborators"] = habit_counts(
+            trace["coauthor_id"], trace["editor_id"], depth.get(trace["coauthor_id"], {}),
+            papers.get(trace_id, ()), authors_of)
 
 
 # ---------------------------------------------------------------------------
@@ -701,7 +697,7 @@ def stage_editor_authors(out_dir: Path, dump: Path, force: bool) -> None:
 
 
 def stage_signer_authors(out_dir: Path, reports_dir: Path, dump: Path, force: bool) -> None:
-    """The full author list of every publication of every signer of a suspect paper."""
+    """The full author list of every publication of every signer of an own-journal paper."""
     out_path = out_dir / "signer_pub_authors.csv"
     if is_cached(out_path, force):
         return
@@ -744,7 +740,7 @@ def inout_points(editor_id: str, seats: dict, pubs, mapping, authors_of_pub,
             for year in sorted(set(inside) | set(outside))]
 
 
-def benign_reason(entry, coauthor_pubs, min_pubs=COAUTHOR_MIN_PUBS) -> str:
+def exclusion(entry, coauthor_pubs, min_pubs=COAUTHOR_MIN_PUBS) -> str:
     """Why this co-authorship is excluded from the evidence, or "" if it is not.
 
     board_member  the co-author sits on the same board.
@@ -774,20 +770,20 @@ def pubs_before(pubs, shared, year_of) -> int:
     return sum(1 for r in pubs if year_of.get(r) and int(year_of[r]) < first)
 
 
-def build_nodes(rows, pubs_of, mapping, controlled_of, repeated_min=REPEATED_MIN,
+def build_traces(rows, pubs_of, mapping, controlled_of, repeated_min=REPEATED_MIN,
                 publisher_of=None, year_of=None):
-    """One node per (editor, journal, co-author), with its summed load, state, career
-    stage and first year. The career stage counts the co-author's publications before
-    the first one with the editor, the year of that one (`year_of`: publication -> year)."""
+    """One co-authorship per (editor, journal, co-author), with its paper count w_i, class,
+    career stage and first year. The career stage counts the co-author's publications
+    before the first one with the editor (`year_of`: publication -> year)."""
     publisher_of = publisher_of or {}
     year_of = year_of or {}
-    grouped = defaultdict(lambda: {"load": 0.0, "n_papers": 0, "rec_keys": [],
+    grouped = defaultdict(lambda: {"paper_count": 0.0, "n_papers": 0, "rec_keys": [],
                                    "years": {}, "n_front_matter": 0, "on_board": False})
     labels: dict[str, str] = {}
     for row in rows:
         key = (row["editor_id"], row["journal"], row["coauthor_id"])
         entry = grouped[key]
-        entry["load"] += float(row["load"])
+        entry["paper_count"] += float(row["load"])
         entry["n_papers"] += 1
         entry["rec_keys"].append(row["rec_key"])
         entry["years"][row["rec_key"]] = row.get("year", "")
@@ -795,63 +791,65 @@ def build_nodes(rows, pubs_of, mapping, controlled_of, repeated_min=REPEATED_MIN
         entry["on_board"] = entry["on_board"] or as_bool(row.get("coauthor_on_board"))
         labels[row["coauthor_id"]] = row["coauthor_name"]
 
-    nodes = {}
+    traces = {}
     for (ed_id, journal, co_id), entry in grouped.items():
         inside_keys = set(mapping.get(journal, []))
-        # The suspect papers are unioned in, in case the dump pass missed a signature.
+        # The own-journal papers are unioned in, in case the dump pass missed a signature.
         shared = (pubs_of.get(ed_id, set()) & pubs_of.get(co_id, set())) | set(entry["rec_keys"])
         inside = {r for r in shared if is_inside(r, inside_keys)}
         outside = shared - inside
         # Strict reading: venues the editor also edits do not count as outside.
         controlled = controlled_of.get(ed_id, set()) - inside_keys
         outside_strict = {r for r in outside if not is_inside(r, controlled)}
-        node_id = node_key(ed_id, journal, co_id)
+        trace_id = trace_key(ed_id, journal, co_id)
         n_pubs = len(pubs_of.get(co_id, set()))
         n_before = pubs_before(pubs_of.get(co_id, set()), shared, year_of)
         first = first_year(shared, year_of) or first_year(entry["rec_keys"], entry["years"])
-        nodes[node_id] = {
+        traces[trace_id] = {
             "editor_id": ed_id, "journal": journal,
             "publisher": publisher_of.get(journal, ""), "coauthor_id": co_id,
             "coauthor_name": labels.get(co_id, co_id),
-            "load": round(entry["load"], 6), "n_shared_suspect": entry["n_papers"],
+            "paper_count": round(entry["paper_count"], 6),
+            "n_shared_own_journal": entry["n_papers"],
             "n_shared_inside": len(inside), "n_shared_outside": len(outside),
             "n_shared_outside_strict": len(outside_strict),
             "coauthor_pubs": n_pubs, "coauthor_pubs_before": n_before,
             "career_stage": career_stage(n_before),
             "first_year": first,
-            "state": classify(len(outside), len(inside), repeated_min),
+            "collab_class": classify(len(outside), len(inside), repeated_min),
             "n_front_matter": entry["n_front_matter"],
             "coauthor_on_board": entry["on_board"],
-            "benign_reason": benign_reason(entry, n_pubs),
-            # filled by annotate_pools, which needs the networks; None without them
-            "pool_n": None, "pool_oneoffs": None,
+            "exclusion": exclusion(entry, n_pubs),
+            # filled by annotate_habits, which needs the networks; None without them
+            "n_collaborators": None, "n_single_collaborators": None,
         }
-    return nodes
+    return traces
 
 
-def baseline_counts(nodes) -> dict:
-    """Load-weighted genuine baseline per journal: counts[journal][career_stage][state],
-    with the journal's publisher."""
+def baseline_counts(traces) -> dict:
+    """counts[journal][career_stage][class]: the paper count behind the baseline
+    distribution, with the journal's publisher."""
     counts = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
     publisher = {}
-    for node in nodes.values():
-        counts[node["journal"]][node["career_stage"]][node["state"]] += node["load"]
-        publisher[node["journal"]] = node.get("publisher", "")
+    for trace in traces.values():
+        counts[trace["journal"]][trace["career_stage"]][trace["collab_class"]] += (
+            trace["paper_count"])
+        publisher[trace["journal"]] = trace.get("publisher", "")
     return {
         journal: {
             "publisher": publisher[journal],
-            "baseline_counts": {stage: {s: round(bins.get(s, 0.0), 6) for s in STATES}
+            "baseline_counts": {stage: {s: round(bins.get(s, 0.0), 6) for s in CLASSES}
                                 for stage, bins in by_stage.items()},
         }
         for journal, by_stage in counts.items()
     }
 
 
-def index_by_editor(nodes) -> dict:
-    """editor id -> the ids of that editor's nodes."""
+def index_by_editor(traces) -> dict:
+    """editor id -> the ids of that editor's co-authorships."""
     index = defaultdict(list)
-    for node_id, node in nodes.items():
-        index[node["editor_id"]].append(node_id)
+    for trace_id, trace in traces.items():
+        index[trace["editor_id"]].append(trace_id)
     return index
 
 
@@ -861,7 +859,7 @@ def editor_diagnostics(editor_index, labels, papers, pubs_of, mapping,
 
     `inout_points` is None when --stage editor_authors has not been run.
     `windows` maps (journal, editor) to the (first, last) board year, for the seats
-    in which the editor has a suspect paper.
+    in which the editor has an own-journal paper.
     """
     papers_by_editor = defaultdict(list)
     for paper in papers:
@@ -881,7 +879,7 @@ def editor_diagnostics(editor_index, labels, papers, pubs_of, mapping,
             "name": labels.get(ed_id, ed_id),
             "is_pid": ed_id.startswith(PID_PREFIX),
             "journals": sorted(in_journals),
-            "n_suspect_papers": len(own),
+            "n_own_journal_papers": len(own),
             "n_pubs_outside_journal":
                 sum(1 for r in pubs if not is_inside(r, in_keys)),
             "inout_points": (inout_points(ed_id, seats, pubs, mapping, authors_of_pub,
@@ -890,34 +888,37 @@ def editor_diagnostics(editor_index, labels, papers, pubs_of, mapping,
     return per_editor
 
 
-def print_corpus_summary(nodes, control_nodes, benign, papers,
+def print_corpus_summary(traces, control_traces, excluded, papers,
                          n_editors, n_control_editors) -> None:
-    total_load = sum(n["load"] for n in nodes.values())
-    benign_load = sum(n["load"] for n in benign.values())
+    total_paper_count = sum(n["paper_count"] for n in traces.values())
+    excluded_paper_count = sum(n["paper_count"] for n in excluded.values())
     n_solo = sum(1 for p in papers if int(p["n_coauthors"]) == 0)
-    by_state, load_by_state = Counter(), defaultdict(float)
-    for node in nodes.values():
-        by_state[node["state"]] += 1
-        load_by_state[node["state"]] += node["load"]
+    by_class, paper_count_by_class = Counter(), defaultdict(float)
+    for trace in traces.values():
+        by_class[trace["collab_class"]] += 1
+        paper_count_by_class[trace["collab_class"]] += trace["paper_count"]
 
-    print(f"\n=== CORPUS: {len(nodes)} co-authorship nodes over {n_editors} editors ===")
-    print(f"  total load {total_load:.1f}; with the {benign_load:.1f} benign load "
-          f"added back {total_load + benign_load:.1f}, against {len(papers)} suspect "
-          f"papers of which {n_solo} solo")
-    print(f"  {'state':<12}{'nodes':>8}{'share':>9}{'load':>10}{'load share':>12}")
-    for state in STATES:
-        print(f"  {state:<12}{by_state[state]:>8}{pct(by_state[state], len(nodes)):>9}"
-              f"{load_by_state[state]:>10.1f}{pct(load_by_state[state], total_load):>12}")
-    junior = sum(n["load"] for n in nodes.values() if n["career_stage"] == "junior")
-    junior_today = sum(n["load"] for n in nodes.values()
+    print(f"\n=== CORPUS: {len(traces)} co-authorships over {n_editors} editors ===")
+    print(f"  total paper count {total_paper_count:.1f}; with the {excluded_paper_count:.1f} "
+          f"excluded added back {total_paper_count + excluded_paper_count:.1f}, against "
+          f"{len(papers)} own-journal papers of which {n_solo} solo")
+    print(f"  {'class':<12}{'co-auth.':>9}{'share':>9}{'w':>10}{'w share':>9}")
+    for t in CLASSES:
+        w = paper_count_by_class[t]
+        print(f"  {t:<12}{by_class[t]:>9}{pct(by_class[t], len(traces)):>9}"
+              f"{w:>10.1f}{pct(w, total_paper_count):>9}")
+    junior = sum(n["paper_count"] for n in traces.values() if n["career_stage"] == "junior")
+    junior_today = sum(n["paper_count"] for n in traces.values()
                        if career_stage(n["coauthor_pubs"]) == "junior")
     print(f"  junior co-authors (at most {JUNIOR_MAX_PUBS} publications before the first "
-          f"with the editor) {pct(junior, total_load)} of the load, on their record "
-          f"today {pct(junior_today, total_load)}")
-    print(f"  control nodes (pre-board)   {len(control_nodes)} over "
+          f"with the editor) {pct(junior, total_paper_count)} of the paper count, on their record "
+          f"today {pct(junior_today, total_paper_count)}")
+    print(f"  control co-authorships (pre-board) {len(control_traces)} over "
           f"{n_control_editors} editors")
-    print(f"  excluded before scoring     {len(benign)} nodes, load {benign_load:.1f} "
-          f"({pct(benign_load, benign_load + total_load)} of what was extracted); "
+    print(f"  excluded before scoring     {len(excluded)} co-authorships, paper count "
+          f"{excluded_paper_count:.1f} "
+          f"({pct(excluded_paper_count, excluded_paper_count + total_paper_count)} of what was "
+          f"extracted); "
           f"bbn_report.py breaks this down by reason")
 
 
@@ -960,33 +961,32 @@ def stage_corpus(out_dir: Path, mapping_path: Path) -> None:
     for row in terms:
         controlled_of[row["editor_id"]].update(mapping.get(row["journal"], []))
 
-    suspect_rows = [r for r in rows if r["group"] == "suspect"]
+    own_journal_rows = [r for r in rows if r["group"] == "suspect"]
     control_rows = [r for r in rows if r["group"] == "control"]
-    nodes = build_nodes(suspect_rows, pubs_of, mapping, controlled_of,
+    traces = build_traces(own_journal_rows, pubs_of, mapping, controlled_of,
                         publisher_of=publisher_of, year_of=pub_year)
-    control_nodes = build_nodes(control_rows, pubs_of, mapping, controlled_of,
+    control_traces = build_traces(control_rows, pubs_of, mapping, controlled_of,
                                 publisher_of=publisher_of, year_of=pub_year)
     del pub_year
 
     signer_path = out_dir / "signer_pub_authors.csv"
     if signer_path.exists():
         authors_of = read_authors(signer_path)
-        wanted = {n["coauthor_id"] for group in (nodes, control_nodes)
+        wanted = {n["coauthor_id"] for group in (traces, control_traces)
                   for n in group.values()}
         depth, _ = networks_from(authors_of, wanted)
-        annotate_pools(nodes, node_papers(suspect_rows), depth, authors_of)
-        annotate_pools(control_nodes, node_papers(control_rows), depth, authors_of)
+        annotate_habits(traces, trace_papers(own_journal_rows), depth, authors_of)
+        annotate_habits(control_traces, trace_papers(control_rows), depth, authors_of)
         del authors_of, depth
     else:
-        warn_missing(signer_path, "the personal one-off baseline", "signer_authors")
+        warn_missing(signer_path, "the single habit", "signer_authors")
 
-    # Benign nodes leave the evidence and the baseline.
-    benign = {k: v for k, v in nodes.items() if v["benign_reason"]}
-    nodes = {k: v for k, v in nodes.items() if not v["benign_reason"]}
-    control_nodes = {k: v for k, v in control_nodes.items() if not v["benign_reason"]}
+    excluded = {k: v for k, v in traces.items() if v["exclusion"]}
+    traces = {k: v for k, v in traces.items() if not v["exclusion"]}
+    control_traces = {k: v for k, v in control_traces.items() if not v["exclusion"]}
 
-    editor_index = index_by_editor(nodes)
-    control_index = index_by_editor(control_nodes)
+    editor_index = index_by_editor(traces)
+    control_index = index_by_editor(control_traces)
 
     labels: dict[str, str] = {}
     for row in terms:
@@ -995,10 +995,10 @@ def stage_corpus(out_dir: Path, mapping_path: Path) -> None:
         labels.setdefault(paper["editor_id"], paper["editor_name"])
 
     corpus = {
-        "model": "cs2_v2_tie_with_personal_oneoff_baseline",
+        "model": "cs2_class_with_single_habit",
         "config": {
             "publishers": sorted(set(publisher_of.values())),
-            "states": STATES,
+            "classes": CLASSES,
             "repeated_min": REPEATED_MIN,
             "split_outside": True,
             "outside_bands": OUTSIDE_BANDS,
@@ -1006,17 +1006,17 @@ def stage_corpus(out_dir: Path, mapping_path: Path) -> None:
             "coauthor_min_pubs": COAUTHOR_MIN_PUBS,
             "career_stages": ["junior", "established"],
             "max_authors": MAX_AUTHORS,
-            "load_rule": "one suspect paper carries load 1, split over its co-authors",
+            "paper_count_rule": "an own-journal paper weighs 1, split over its co-authors",
         },
-        "journals": baseline_counts(nodes),
-        "coauthorships": nodes,
+        "journals": baseline_counts(traces),
+        "coauthorships": traces,
         "editor_index": {k: sorted(v) for k, v in editor_index.items()},
         "editor_labels": labels,
         "editors": editor_diagnostics(editor_index, labels, papers, pubs_of,
                                       mapping, authors_of_pub, year_of, windows),
-        "control_coauthorships": control_nodes,
+        "control_coauthorships": control_traces,
         "control_index": {k: sorted(v) for k, v in control_index.items()},
-        "benign_coauthorships": benign,
+        "excluded_coauthorships": excluded,
     }
 
     out_path = out_dir / "bbn_cs2_corpus.json"
@@ -1024,7 +1024,7 @@ def stage_corpus(out_dir: Path, mapping_path: Path) -> None:
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(corpus, f, ensure_ascii=False, indent=2)
 
-    print_corpus_summary(nodes, control_nodes, benign, papers,
+    print_corpus_summary(traces, control_traces, excluded, papers,
                          len(editor_index), len(control_index))
     print(f"\nWrote {out_path}\nNext: python bbn_infer.py")
 

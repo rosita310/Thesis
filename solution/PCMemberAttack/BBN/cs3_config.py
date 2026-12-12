@@ -25,7 +25,7 @@ SCHEMA = "cs3_citation"      # the materialised citation and paper tables
 
 ROLES = ["pc", "senior_pc"]  # the role categories whose seats are scored
 
-# A member's career starts in the first year with one of CAREER_ROLES in any stream; only
+# A member's career starts in the first year with one of CAREER_ROLES at any conference; only
 # editions from that year on are off-power.
 CAREER_ROLES = ["pc", "senior_pc", "pc_chair"]
 
@@ -33,22 +33,17 @@ CAREER_ROLES = ["pc", "senior_pc", "pc_chair"]
 # much (Jaccard) list the same committee in several volumes, and are taken as one edition.
 SAME_COMMITTEE = 0.8
 
-# The off-power rate: the stream's editions in which the member has no role at all, all
-# those within RATE_WINDOW years, and further out nearest first, up to MAX_SPAN years, while
-# they hold fewer than MIN_OFF_PAPERS papers. Too few falls back to the other seats of the
-# edition. The expected citations are the seat's papers times the larger of that rate and the
-# rate of the other seats.
+# The off-power editions: within RATE_WINDOW years of the seat, and further out nearest first,
+# up to MAX_SPAN years, while they hold fewer than MIN_OFF_PAPERS papers. Fewer: the peer rate.
 RATE_WINDOW = 2
 MAX_SPAN = 5
 MIN_OFF_PAPERS = 30
-RATE_PSEUDO_COUNT = 0.5      # added to the off-power citations
+RATE_PSEUDO_COUNT = 0.5      # added to the off-power citations y_off
 
-# A work is well known at an edition when its citations in the OpenCitations Index up to and
-# including the edition's year, the authors' own left out, are in the top WELL_KNOWN_TOP of
-# the works the stream cites that have a citation by then. A stream with fewer of those than
-# WELL_KNOWN_MIN_WORKS takes the works of all streams. References to a well-known work do not
-# count in cites. A work younger than WELL_KNOWN_GRACE years at the edition is judged in the
-# year it reaches that age, or the last year of the Index counts when that comes first.
+# Well-known works: the top WELL_KNOWN_TOP of the works a conference (dblp stream) cites, by
+# their citations in the OpenCitations Index; a conference citing fewer than
+# WELL_KNOWN_MIN_WORKS works takes the works of all conferences. A work younger than
+# WELL_KNOWN_GRACE years is judged at that age.
 WELL_KNOWN_TOP = 0.10
 WELL_KNOWN_GRACE = 6
 WELL_KNOWN_AGE = 10          # the age at which --stage citations reports when works crossed
@@ -57,7 +52,7 @@ SCAN_PROCESSES = 8           # parallel readers of the OpenCitations Index
 
 # An edition counts as off-power only if its parsed committee is plausibly complete: at
 # least MIN_PC_SIZE pc + senior_pc rows, and at least MIN_PC_SHARE of the median of the
-# stream's editions within PC_SIZE_WINDOW years.
+# conference's editions within PC_SIZE_WINDOW years.
 MIN_PC_SIZE = 10
 MIN_PC_SHARE = 0.5
 PC_SIZE_WINDOW = 2
@@ -68,12 +63,9 @@ GATE_REFERENCES = 10         # Westerbaan: a seat with more references than this
 # (not Informal, Reference, Data, Editorship or Withdrawn).
 PUB_TYPES = ["Article", "Inproceedings", "Incollection", "Book"]
 
-# A citation counts only when its paper is checkable and no author of the paper explains it.
-# Checkable: an author has at least MIN_AUTHOR_PAPERS other publications (PUB_TYPES) with
-# references in the OpenCitations Index. Explained: an author cites the work in another of
-# their publications outside the editions where the member holds a role, or co-authored with
-# the member in or before the edition's year. The papers of a seat and of its rates are the
-# checkable ones. False counts every citation and paper.
+# A citation counts only from a checkable paper (an author with at least MIN_AUTHOR_PAPERS
+# other publications with references in the Index) and when it is not explainable.
+# False counts every citation and paper.
 CHECK_CITING_AUTHORS = True
 MIN_AUTHOR_PAPERS = 10
 INSERT_BATCH = 1000          # rows per INSERT statement
@@ -82,59 +74,55 @@ INSERT_BATCH = 1000          # rows per INSERT statement
 # The model (bbn_infer.py)
 # ---------------------------------------------------------------------------
 
-# Bins of the surplus, cites - expected: SURPLUS_EDGES are the lower edges, in citations, of
-# every bin after the first.
+# Bins of the surplus s = y - E: SURPLUS_EDGES are the lower edges of every bin after the first.
 STATES = ["typical", "mild", "high", "extreme"]
 SURPLUS_EDGES = [5, 10, 20]
-# depth: citations per citing paper over the expected citations per citing paper. A seat in a
-# bin after typical with depth at least DEPTH_EDGE is deep.
+# A seat outside typical with depth d >= DEPTH_EDGE is deep.
 DEPTH_EDGE = 1.5
-# prom: bands of the expected citations; lower edges of every band after the first.
-PROM_BANDS = [0.5, 2, 5, 15, 50]
-# A seat with the peer rate has bands of the member's publications instead.
+# The band beta: lower edges of every band after the first, of the expected count E with the
+# member's own rate, and of the member's publications with the peer rate.
+EXPECTED_BANDS = [0.5, 2, 5, 15, 50]
 PUBS_BANDS = [15, 60, 180]
 
-MIN_SEATS = 5                # a member is scored with at least this many seats
+MIN_SEATS = 5                # n_min: a member is scored with at least this many seats
 
-PRIOR = 0.95                 # P(genuine)
-ALPHA = 0.50                 # share of a non-genuine member's seats with coerced citations
+PRIOR = 0.95                 # pi = P(H=1)
+ALPHA = 0.50                 # share of coerced seats under the attack hypothesis
 
-# The bin distribution of a coerced seat. Keys match STATES; sums to 1.
+# m(t) over the bins. Keys match STATES; sums to 1.
 MANIP_DIST = {"typical": 0.0, "mild": 0.20, "high": 0.40, "extreme": 0.40}
-MANIP_DEEP = 0.70            # share of a coerced seat's bin that is deep
+DEEP_SHARE = 0.70            # share of a coerced seat in each bin that is deep
 
-PSEUDO_COUNT = 0.5           # added to every bin of every baseline distribution
-FALLBACK_MIN_N = 30          # seats a baseline level needs after leaving out the member's
+PSEUDO_COUNT = 0.5           # lambda
+FALLBACK_MIN_N = 30          # N_min: seats a baseline level needs without the member's own
 
-SHORTLIST_THRESHOLD = 0.50   # P(genuine) below this is shortlisted
+REMAIN_THRESHOLD = 0.50      # P(H=1 | E) below this remains on the outlier list
 
 WATCH_PIDS = ["n/GonzaloNavarro"]   # always printed with their rank: Westerbaan's SPIRE member
 
 # ---------------------------------------------------------------------------
-# The injection test (bbn_inject.py)
+# Planted attacks (bbn_plant.py)
 # ---------------------------------------------------------------------------
 
-# A coerced seat: the member reviews REVIEWS_PER_PAPER * papers / pc_size papers of the
-# edition, rounded up, and each of those cites `extra` more of the member's works.
+# A coerced seat: the member reviews k = REVIEWS_PER_PAPER * papers / pc_size papers of the
+# edition, rounded up, and each of those cites x (PLANT_EXTRA) more of the member's works.
 REVIEWS_PER_PAPER = 3
-INJECT_EXTRA = [1, 2, 3, 5, 10, 20]
+PLANT_EXTRA = [1, 2, 3, 5, 10, 20]
 # Coerced seats per member: a number, or a share of the member's seats, rounded up.
-INJECT_SEATS = [1, 2, 3, "25%", "50%", "100%"]
-# The planted citations count as unexplained (CHECK_CITING_AUTHORS), or are explained as often
-# as the real ones that no co-author explains: cites elsewhere / (cites elsewhere +
-# unexplained) in the summary of --stage authors.
-INJECT_EXPLAINED = [0.0, 0.54]
-INJECT_MEMBERS = 500         # drawn from the scored members that no variant shortlists
-INJECT_SEED = 1
-# Plant one member at a time, so that the planted seats in the baseline are as rare as real
-# coerced seats would be. False plants all INJECT_MEMBERS at once.
-INJECT_ALONE = True
+PLANT_SEATS = [1, 2, 3, "25%", "50%", "100%"]
+# The explainable share of the planted citations: none, or that of the real citations no
+# co-authorship explains (cites elsewhere / (cites elsewhere + unexplained) in --stage authors).
+PLANT_EXPLAINABLE = [0.0, 0.54]
+PLANT_MEMBERS = 500          # drawn from the scored members that no variant leaves
+PLANT_SEED = 1
+# Plant one member at a time; False plants all PLANT_MEMBERS at once.
+PLANT_ALONE = True
 
 # ---------------------------------------------------------------------------
 # The sensitivity analysis (bbn_report.py)
 # ---------------------------------------------------------------------------
 # One setting changed at a time: per group, a label and the rank_corpus arguments that differ
-# from the run. Every other setting stays as above.
+# from the default.
 SENSITIVITY_VARIANTS = {
     "prior": [
         ("pi 0.98", {"prior": 0.98}),
@@ -153,9 +141,9 @@ SENSITIVITY_VARIANTS = {
          {"manip": {"typical": 0.0, "mild": 0.10, "high": 0.30, "extreme": 0.60}}),
     ],
     "deep share": [
-        ("deep share 0.50", {"manip_deep": 0.50}),
-        ("deep share 0.90", {"manip_deep": 0.90}),
-        ("no depth", {"depth_edge": math.inf, "manip_deep": 0.0}),
+        ("deep share 0.50", {"deep_share": 0.50}),
+        ("deep share 0.90", {"deep_share": 0.90}),
+        ("no depth", {"depth_edge": math.inf, "deep_share": 0.0}),
     ],
     "surplus edges": [
         ("edges 4/8/16", {"edges": [4, 8, 16]}),

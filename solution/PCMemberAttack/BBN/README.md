@@ -1,7 +1,7 @@
 # PC member citation BBN
 
-Scores every PC member of an LNCS or ACM conference on P(genuine) with a Bayesian belief network
-over their seats: per seat, the citations from the edition's papers against those expected from
+Scores every PC member of an LNCS or ACM conference on P(H=1 | E), the posterior of the baseline
+hypothesis, with a Bayesian belief network over their seats: per seat, the citations from the edition's papers against those expected from
 the editions where the member had no role. The editions of both publishers are taken together
 (`SOURCES`), so all seats of a member count. All settings are in `cs3_config.py`.
 
@@ -26,10 +26,10 @@ the editions where the member had no role. The editions of both publishers are t
 | `bbn_extract.py --stage authors`    | `cs3_citation.checkable` and `explained`                    |
 | `bbn_extract.py --stage seats`      | `bbn/seats.csv`: one row per seat, with `expected` and `surplus` |
 | `bbn_extract.py --stage publications` | `bbn/publications.csv`                                    |
-| `bbn_extract.py --stage corpus`     | `bbn/bbn_cs3_corpus.json`                                   |
+| `bbn_extract.py --stage corpus`     | `bbn/bbn_cs3_corpus.json`, with the names of the thesis     |
 | `bbn_infer.py`                      | `bbn/bbn_cs3_ranking.csv` (gated), `bbn_cs3_ranking_ungated.csv`, `bbn_cs3_scored.json` |
-| `bbn_inject.py`                     | `bbn/bbn_cs3_injection.csv`: how many planted coerced members are shortlisted |
-| `bbn_report.py`                     | prints the shortlist under every variant of `SENSITIVITY_VARIANTS`, one setting changed at a time |
+| `bbn_plant.py`                      | `bbn/bbn_cs3_planted.csv`: how many members with planted coercion remain |
+| `bbn_report.py`                     | prints the remaining members under every variant of `SENSITIVITY_VARIANTS`, one setting changed at a time |
 
 `citations` caches the Index counts in `bbn/index_counts.pkl`; pass `--rescan` after a new Index
 dump. `citations`, `authors` and `seats` need the database. With `CHECK_CITING_AUTHORS` off,
@@ -37,5 +37,5 @@ dump. `citations`, `authors` and `seats` need the database. With `CHECK_CITING_A
 
 ## Tests
 
-`test_bbn_extract.py`, `test_bbn_infer.py`, `test_bbn_inject.py` and `test_bbn_report.py` run
+`test_bbn_extract.py`, `test_bbn_infer.py`, `test_bbn_plant.py` and `test_bbn_report.py` run
 without data.

@@ -1,8 +1,8 @@
 # Co-author editor BBN
 
-Scores every editor on P(genuine) with a Bayesian belief network over their co-authorships on
-papers in the journal they edit. A paper is suspect when the front matter of its own issue lists
-one of its authors on the board. ACM and IEEE journals are covered.
+Scores every editor on P(H=1 | E) with a Bayesian belief network over their co-authorships on
+own-journal papers: papers whose issue's front matter lists one of their authors on the board.
+ACM and IEEE journals are covered.
 
 All settings are in `cs2_config.py`; the scripts take only paths on the command line.
 
@@ -34,7 +34,7 @@ existing `reports/journal_mapping.csv` are carried over as `verified`. Check eve
 
 | Stage            | Reads              | Builds                                                           |
 |------------------|--------------------|------------------------------------------------------------------|
-| `pairs`          | database, extract  | suspect papers, co-authorships, board terms, pre-board control   |
+| `pairs`          | database, extract  | own-journal papers, co-authorships, board terms, pre-board control |
 | `coauthors`      | dump               | every publication of the editors and co-authors                  |
 | `editor_authors` | dump               | authors of the editors' publications, year of all of the above   |
 | `signer_authors` | dump               | authors of the signers' publications (co-authors' own networks)  |
@@ -44,10 +44,11 @@ The dump stages are cached; `--force` redoes them.
 
 `bbn_infer.py` scores the corpus and writes `bbn/bbn_cs2_ranking.csv` and
 `bbn/bbn_cs2_scored.json`, with the publishers of each editor. Only editors who pass the in/out
-gate (`INOUT_GATE`) and have at least `MIN_SUSPECT_PAPERS` suspect papers are ranked. `bbn_report.py` prints the
-diagnostics and sensitivity sweeps, and `bbn_placebo.py` runs the within-paper placebo tests and
-writes `bbn/bbn_cs2_placebo.csv`. `bbn_inject.py` makes fake editors who built a career on
-coercion; how often they fall below 0.5 and their median rank go to `bbn/bbn_cs2_injection.csv`.
+gate (`INOUT_GATE`) and have at least `MIN_OWN_JOURNAL_PAPERS` own-journal papers are ranked; those
+below `REMAIN_THRESHOLD` remain on the outlier list. `bbn_report.py` prints the diagnostics and
+sensitivity sweeps, and `bbn_placebo.py` runs the within-paper placebo tests and writes
+`bbn/bbn_cs2_placebo.csv`. `bbn_plant.py` plants attacks: fake editors whose careers rest on
+coercion; how often they remain and their median rank go to `bbn/bbn_cs2_planted.csv`.
 
 ```
 python ../IEEE/parse_json_to_DB.py         # once, and after new IEEE front matter
@@ -57,7 +58,7 @@ python bbn_extract.py --stage all
 python bbn_infer.py
 python bbn_report.py
 python bbn_placebo.py
-python bbn_inject.py
+python bbn_plant.py
 ```
 
 Only the two loaders, `dblp_extract.py` and `bbn_extract.py --stage pairs` need the database; the

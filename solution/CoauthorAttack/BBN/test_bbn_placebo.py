@@ -140,7 +140,7 @@ def test_partner_patterns():
 
     signers = ["E", "A", "B"]
     editor = placebo.signer_pattern(signers, 0, depth, spread, pattern)
-    check("the editor is A's one-off: bottom percentile, at A's minimum depth, one venue",
+    check("the editor is A's single collaborator: bottom percentile, at A's minimum depth, one venue",
           editor == {"pct_depth": 0.0, "pct_spread": 0.5, "is_min_depth": 1.0,
                      "lone_venue": 1.0})
     stand_in = placebo.signer_pattern(signers, 2, depth, spread, pattern)

@@ -16,8 +16,8 @@ together.
         Writes bbn/publications.csv from the dblp dump: the publications of every member
         in bbn/seats.csv per year.
     python bbn_extract.py --stage corpus
-        Writes bbn/bbn_cs3_corpus.json: the seats per member, each with the member's
-        publications before its year.
+        Writes bbn/bbn_cs3_corpus.json: the seats per member under the names of the thesis,
+        each with the member's publications before its year.
 
 The last two need no database.
 """
@@ -1027,14 +1027,20 @@ def write_table(db, table: str, columns: list[str], rows: list[tuple],
 # The corpus
 # ---------------------------------------------------------------------------
 
-SEAT_INTS = ["year", "cites", "citing", "cites_gate", "papers", "pc_size", "off_cites",
-             "off_papers", "fit_papers"]
-SEAT_FLOATS = ["rate", "expected", "expected_citing"]
+# seats.csv column -> corpus key, with its type.
+SEAT_KEYS = {"edition_key": str, "stream": str, "core_rank": str, "source": str, "role": str,
+             "src": str, "year": int, "cites": int, "citing": int, "cites_gate": int,
+             "papers": int, "pc_size": int, "off_cites": int, "off_papers": int,
+             "fit_papers": int, "rate": float, "expected": float, "expected_citing": float}
+CORPUS_KEYS = {"stream": "conference", "src": "rate_source", "cites": "citations",
+               "citing": "citing_papers", "cites_gate": "gate_references",
+               "off_cites": "off_power_citations", "off_papers": "off_power_papers"}
+RATE_SOURCES = {"conference": "off_power", "peers": "peers"}
 
 
 def build_corpus(rows, pubs=None) -> dict:
-    """The seats of seats.csv per member. Seats without a rate or without papers are left
-    out of the evidence; the member's largest cites_gate is over all their seats.
+    """The seats of seats.csv per member, under the names of the thesis. Seats without a rate
+    or without papers are left out; gate_references_max is over all the member's seats.
     `pubs` maps pid -> year -> dblp publications; a seat gets those before its year."""
     pubs = pubs or {}
     members, dropped = {}, Counter()
@@ -1042,21 +1048,19 @@ def build_corpus(rows, pubs=None) -> dict:
     for r in rows:
         n_seats += 1
         member = members.setdefault(r["dblp_pid"],
-                                    {"name": "", "cites_gate_max": 0, "seats": []})
+                                    {"name": "", "gate_references_max": 0, "seats": []})
         member["name"] = member["name"] or r["name"]
-        member["cites_gate_max"] = max(member["cites_gate_max"],
-                                             int(r["cites_gate"]))
+        member["gate_references_max"] = max(member["gate_references_max"],
+                                            int(r["cites_gate"]))
         if r["rate"] == "":
             dropped["rate"] += 1
             continue
         if int(r["papers"]) == 0:
             dropped["papers"] += 1
             continue
-        seat = {key: r[key] for key in ("edition_key", "stream", "core_rank", "source", "role",
-                                        "src")}
-        seat.update({key: int(r[key]) for key in SEAT_INTS})
-        seat.update({key: float(r[key]) for key in SEAT_FLOATS})
-        seat["pubs"] = pubs_before(pubs.get(r["dblp_pid"], {}), seat["year"])
+        seat = {CORPUS_KEYS.get(key, key): kind(r[key]) for key, kind in SEAT_KEYS.items()}
+        seat["rate_source"] = RATE_SOURCES[seat["rate_source"]]
+        seat["publications"] = pubs_before(pubs.get(r["dblp_pid"], {}), seat["year"])
         member["seats"].append(seat)
     kept = {pid: member for pid, member in members.items() if member["seats"]}
     funnel = {"seats": n_seats, "seats without a rate": dropped["rate"],
