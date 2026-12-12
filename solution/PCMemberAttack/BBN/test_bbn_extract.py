@@ -308,14 +308,19 @@ def test_build_corpus():
     with open(path, encoding="utf-8", newline="") as f:
         corpus = extract.build_corpus(csv.DictReader(f), {"p": {2008: 3, 2009: 4, 2010: 5}})
     p = corpus["members"]["p"]
-    check("a seat carries the member's publications before its year", p["seats"][0]["pubs"] == 7)
+    check("a seat carries the member's publications before its year",
+          p["seats"][0]["publications"] == 7)
     check("seats without a rate and without papers are left out", len(p["seats"]) == 1)
-    check("the gate count is over all seats", p["cites_gate_max"] == 15)
+    check("the gate count is over all seats", p["gate_references_max"] == 15)
     check("the name is the first one given", p["name"] == "Pat Quinn")
     s = p["seats"][0]
     check("counts are ints and the expected counts floats",
-          (s["cites"], s["citing"], s["papers"], s["pc_size"], s["year"], s["expected"],
-           s["expected_citing"]) == (3, 2, 20, 12, 2010, 1.25, 1.0) and isinstance(s["expected_citing"], float))
+          (s["citations"], s["citing_papers"], s["papers"], s["pc_size"], s["year"],
+           s["expected"], s["expected_citing"]) == (3, 2, 20, 12, 2010, 1.25, 1.0)
+          and isinstance(s["expected_citing"], float))
+    check("the columns of seats.csv take the names of the thesis",
+          (s["conference"], s["rate_source"], s["gate_references"], s["off_power_citations"])
+          == ("A", "off_power", 4, 2) and "cites" not in s and "src" not in s)
     check("a seat keeps its source", s["source"] == "acm")
     check("a member without a kept seat is left out", "q" not in corpus["members"])
     check("the funnel counts every step",

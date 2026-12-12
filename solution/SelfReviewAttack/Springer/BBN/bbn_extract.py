@@ -1,38 +1,19 @@
 """
 BBN corpus extraction for the self-review case study (SQ1.1).
 
-Builds the data that bbn_infer.py needs, from the PostgreSQL `springer` schema.
-The model is a per-gap Bayesian network: one latent node G = is_genuine per
-author, and for each review-time "gap" (days from submission to acceptance) one
-observed node hanging off G with covariate parents (article_type, page_class).
-Gaps are the conditionally-independent unit of evidence.
-
-Per paper: gap_days (d_i) -> log_gap (x_i) =
-ln(max(gap_days, GAP_FLOOR_DAYS)), standardized within its own journal to
-z = (log_gap - ref_mean_j) / ref_std_j (mu_j, sigma_j; sample stats). A journal
-with fewer than Z_REFERENCE_MIN_N gaps (or zero spread) falls back to the corpus
-reference: mu and sigma of the log gap pooled over all journals. Every journal
-records which one it used (`z_reference`: "journal" | "corpus"). z is
-discretized with edges set to the pooled percentiles of z over all journals --
-fast (left) tail refined, slow side coarse:
+Builds the data that bbn_infer.py needs, from the PostgreSQL `springer` schema: per
+paper the gap d_i, x_i = ln(max(d_i, GAP_FLOOR_DAYS)) and z = (x_i - mu_j) / sigma_j,
+with the corpus reference below Z_REFERENCE_MIN_N gaps (`z_reference`), and the bin b_i
+of z under edges at the pooled percentiles (written to config.z_edges):
     ultra_extreme <= p0.1 < very_extreme <= p1 < extreme <= p5
     < mild_fast <= p15 < typical
-The edges used are written to config.z_edges, so inference reads the precomputed
-z_bin and never re-bins.
-
-Papers above the ceiling (gap_days > GAP_CEILING_DAYS, tau) are kept in the
-corpus with `above_ceiling: true`. They get a z from their journal's reference
-and a bin from the unchanged edges (always TYPICAL), count in their authors'
-records (n_gaps, n_min, LR) and count in the genuine baseline (the per-bin peer
-counts). They are left out of what shapes z and the bins: mu_j and sigma_j, the
-corpus reference, the gap count that decides between them, and the pooled
-percentiles behind the bin edges, so the slow tail cannot bend them.
+Papers above the ceiling tau are kept (`above_ceiling: true`) but left out of mu_j,
+sigma_j, the corpus reference and the bin edges.
 
 Output (one corpus JSON in bbn_baselines/):
-    journals      -- per-journal genuine baseline counts P(bin | article_type, page_class),
-                     over every usable paper, above-ceiling ones included (no author
-                     exclusion here; leave-one-author exclusion is applied at
-                     inference time)
+    journals      -- per-journal baseline counts per (article_type, page_class) and bin,
+                     over every usable paper; the author's own papers are left out at
+                     inference time
     papers        -- one entry per usable DOI (journal, gap_days, z, z_bin,
                      article_type, page_class, above_ceiling)
     author_index  -- author identity -> [doi, ...] (cross-journal)
@@ -75,17 +56,12 @@ Z_REFERENCE_MIN_N = 30          # gaps <= tau a journal needs (and std > 0) for 
                                 # mu_j/sigma_j; below it, z falls back to the corpus
                                 # reference. Mirrors FALLBACK_MIN_N in bbn_infer.py.
 
-# z-bin edges are the pooled percentiles of the standardized log-gap z.
-# Edges are upper z-thresholds, fastest first. Refined on the fast (left) tail so
-# the model has resolution where manipulation lives; the slow side stays coarse
-# (manipulation never makes a review slower). The deep tail is split with an extra
-# p0.1 cut (`ultra_extreme`) so a corpus-level outlier (e.g. z=-9) is no longer
-# lumped with a merely-p1 gap (z~-2.9).
+# The bins b of z: upper edges at pooled percentiles, fastest first.
 Z_BINS = ["typical", "mild_fast", "extreme", "very_extreme", "ultra_extreme"]
 PCT_EDGES = [(0.1, "ultra_extreme"), (1, "very_extreme"), (5, "extreme"), (15, "mild_fast")]
 
 
-# per-gap covariates (parents of each gap node): article type t_i and page class p_i
+# the covariates of a gap: article type t_i and page class s_i
 FAST_TYPE_KEYWORDS = (
     "editorial", "erratum", "correction", "corrigendum", "comment",
     "letter", "preface", "introduction", "book review", "obituary",
@@ -93,13 +69,8 @@ FAST_TYPE_KEYWORDS = (
 )
 
 
-# Editorial-signalling TITLE patterns, used to relabel papers whose type metadata
-# (the DB's `article_type` field) is generic (e.g. "Article") but whose title marks
-# them as editorial / non-peer-reviewed content -- the leak the field-only classifier
-# misses (a same-day "Editorial: ..." filed as an Article looks incriminating).
-# Matched as a PREFIX (case-insensitive, leading quote/paren/space tolerated) so
-# genuine research titles ("An introduction to ...") are never caught: precision
-# matters because a false relabelling would HIDE a real fast gap.
+# Title prefixes that relabel a paper of a generic type (e.g. "Article") as fast_type.
+# Prefixes only, so "An introduction to ..." is not caught.
 FAST_TITLE_PATTERNS = (
     r"(guest\s+)?editorial\b",
     r"editor['’`s]*\s+(note|introduction|message|perspective|comment)\b",
@@ -256,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description="BBN corpus extraction.")
     parser.add_argument("--journal", default=None,
                         help="restrict the emitted papers/author_index to one journal_id "
-                             "(the genuine baselines are always corpus-wide).")
+                             "(the baselines are always corpus-wide).")
     parser.add_argument("--selftest", action="store_true",
                         help="check the ceiling rule on synthetic papers (no DB) and exit")
     args = parser.parse_args()
@@ -395,7 +366,7 @@ def main():
           + ", ".join(f"{lbl}<=({e:+.3f})" if e != float('inf') else f"{lbl}=rest"
                       for e, lbl in z_edges))
     for label, group in (("gaps <= ceiling, define the edges", below),
-                         ("all usable gaps, the genuine baseline", usable)):
+                         ("all usable gaps, the baseline", usable)):
         pooled_bins = defaultdict(int)
         for p in group:
             pooled_bins[p["z_bin"]] += 1
@@ -403,9 +374,7 @@ def main():
               + ", ".join(f"{b}={pooled_bins[b]/len(group):.4f}" for b in Z_BINS)
               + f"  ({label})")
 
-    # Editorial-title leak: papers rescued from a wrong "normal_type" baseline.
-    # rescued_fast are the actual false positives this fix removes -- editorial
-    # content that would otherwise have contributed an incriminating fast-bin LR.
+    # Papers relabelled fast_type by their title, and those of them in a fast bin.
     rescued = [p for p in usable if p["relabelled_by_title"]]
     fast_bins = ("extreme", "very_extreme", "ultra_extreme")
     rescued_fast = [p for p in rescued if p["z_bin"] in fast_bins]
@@ -418,10 +387,7 @@ def main():
         shown = (tt[:70] + "...") if tt and len(tt) > 70 else (tt or "")
         print(f"     [{at or '?'}] {shown}  ({doi})")
 
-    # --- JOURNAL-SPECIFIC genuine baseline counts P(bin | article_type, page_class) --
-    # Every usable paper counts, above-ceiling ones included (they only stay out of
-    # mu_j/sigma_j and the edges). Leave-one-author exclusion is applied at inference
-    # time. counts[journal_id][context_key][z_bin].
+    # --- per-journal baseline counts: counts[journal_id][context_key][z_bin] ---
     counts = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
     for p in usable:
         counts[p["journal_id"]][context_key(p["article_type"], p["page_class"])][p["z_bin"]] += 1
