@@ -74,6 +74,18 @@ SWEEP_PRINT_CAP = 12                      # cap printed sensitivity rows
 Z_OUTER_PCT_SWEEP = [10, 15, 20, 25]
 Z_OUTER_PCT_DEFAULT = 15
 
+# ---------------------------------------------------------------------------
+# Planted attacks (bbn_plant.py)
+# ---------------------------------------------------------------------------
+
+# A self-reviewed paper: its gap becomes PLANT_DAYS days, or stays if it is shorter already.
+PLANT_DAYS = [1, 3, 7, 14, 30]
+# Self-reviewed papers per author: a number, or a share of the author's papers, rounded up.
+# Only papers of a peer-reviewed article type (normal_type) are planted.
+PLANT_PAPERS = [1, 2, 3, "25%", "50%", "100%"]
+PLANT_AUTHORS = 500                       # drawn from the scored authors that no variant leaves
+PLANT_SEED = 1
+
 
 # ---------------------------------------------------------------------------
 # The baseline distribution g: leave-one-author-out, smoothing and fallback
