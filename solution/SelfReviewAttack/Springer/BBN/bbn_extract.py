@@ -25,9 +25,10 @@ springer.author_orcid) if present; propagated to that author's ORCID-less rows
 when the name maps to exactly one ORCID corpus-wide; else the name string. Falls
 back to name-only identities if springer.author_orcid is absent.
 
-Run from this directory (BBN/) with the scraper venv (DB via pyodbc):
-    python bbn_extract.py                 # whole corpus
-    python bbn_extract.py --journal 10623 # restrict to one journal's authors
+The settings are in cs1_config.py (JOURNAL_FILTER restricts the output to one journal's
+authors). Run from this directory (BBN/) with the scraper venv (DB via pyodbc):
+    python bbn_extract.py
+    python bbn_extract.py --selftest      # the ceiling rule on synthetic papers, no DB
 """
 
 from __future__ import annotations
@@ -43,59 +44,13 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 
+from cs1_config import (BBN_DIR, ENV_PATH, FAST_TITLE_PATTERNS, FAST_TYPE_KEYWORDS,
+                        GAP_CEILING_DAYS, GAP_FLOOR_DAYS, JOURNAL_FILTER, ORCID_TABLE, PCT_EDGES,
+                        SCHEMA, SHORT_PAGES_MAX, Z_BINS, Z_PERCENTILES, Z_REFERENCE_MIN_N)
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-
-SCHEMA = "springer"
-
-GAP_CEILING_DAYS = 924          # tau: longer gaps stay out of mu_j/sigma_j and the edges
-GAP_FLOOR_DAYS = 0.5            # delta: floor on the gap, keeps zero-day gaps finite
-Z_REFERENCE_MIN_N = 30          # gaps <= tau a journal needs (and std > 0) for its own
-                                # mu_j/sigma_j; below it, z falls back to the corpus
-                                # reference. Mirrors FALLBACK_MIN_N in bbn_infer.py.
-
-# The bins b of z: upper edges at pooled percentiles, fastest first.
-Z_BINS = ["typical", "mild_fast", "extreme", "very_extreme", "ultra_extreme"]
-PCT_EDGES = [(0.1, "ultra_extreme"), (1, "very_extreme"), (5, "extreme"), (15, "mild_fast")]
-
-
-# the covariates of a gap: article type t_i and page class s_i
-FAST_TYPE_KEYWORDS = (
-    "editorial", "erratum", "correction", "corrigendum", "comment",
-    "letter", "preface", "introduction", "book review", "obituary",
-    "addendum", "retraction", "foreword", "in memoriam",
-)
-
-
-# Title prefixes that relabel a paper of a generic type (e.g. "Article") as fast_type.
-# Prefixes only, so "An introduction to ..." is not caught.
-FAST_TITLE_PATTERNS = (
-    r"(guest\s+)?editorial\b",
-    r"editor['’`s]*\s+(note|introduction|message|perspective|comment)\b",
-    r"from\s+the\s+editors?\b",
-    r"preface\b",
-    r"foreword\b",
-    r"in\s+memoriam\b",
-    r"obituar(y|ies)\b",
-    r"erratum\b",
-    r"corrigendum\b",
-    r"retraction\s+note\b",
-    r"retraction:",
-    r"addendum\b",
-    r"reply\s+to\b",
-    r"response\s+to\s+(the\s+)?comment",
-    r"introduction\s+to\s+the\s+special\s+(issue|section)\b",
-    r"special\s+(issue|section)\s*(?::|on\b)",
-)
+# FAST_TITLE_PATTERNS, anchored at the start of the title.
 _FAST_TITLE_RE = re.compile(
     r"^\s*[\"'`(\[]?\s*(?:" + "|".join(FAST_TITLE_PATTERNS) + r")", re.IGNORECASE)
-
-SHORT_PAGES_MAX = 4
-
-ENV_PATH = "../../../.env"      # run from BBN/
-OUT_DIR = os.path.join(os.path.dirname(__file__), "bbn_baselines")
 
 
 # ---------------------------------------------------------------------------
@@ -225,9 +180,6 @@ def edge_sample(papers):
 
 def main():
     parser = argparse.ArgumentParser(description="BBN corpus extraction.")
-    parser.add_argument("--journal", default=None,
-                        help="restrict the emitted papers/author_index to one journal_id "
-                             "(the baselines are always corpus-wide).")
     parser.add_argument("--selftest", action="store_true",
                         help="check the ceiling rule on synthetic papers (no DB) and exit")
     args = parser.parse_args()
@@ -265,9 +217,9 @@ def main():
     # ORCID corpus-wide, propagate that ORCID (consolidate the person's record);
     # otherwise fall back to the name string.
     row_orcid, name_orcids = {}, defaultdict(set)
-    if db.table_exists(SCHEMA, "author_orcid"):
+    if db.table_exists(SCHEMA, ORCID_TABLE):
         for r in db.execute_query_result(
-                f'SELECT doi, springer_name, orcid FROM "{SCHEMA}"."author_orcid" '
+                f'SELECT doi, springer_name, orcid FROM "{SCHEMA}"."{ORCID_TABLE}" '
                 f"WHERE orcid IS NOT NULL AND orcid <> ''"):
             row_orcid[(r["doi"], r["springer_name"])] = r["orcid"]
             name_orcids[r["springer_name"]].add(r["orcid"])
@@ -333,7 +285,7 @@ def main():
     bin_z = make_bin_z(z_edges)
 
     percentiles = {f"p{p}": round(percentile(sorted_z, p), 4)
-                   for p in (0.1, 0.5, 1, 2, 5, 10, 15, 25, 50)}
+                   for p in Z_PERCENTILES}
 
     for p in papers.values():
         p["z_bin"] = bin_z(p["z"]) if p["z"] is not None else None
@@ -404,8 +356,8 @@ def main():
         }
 
     # --- papers + author_index (optionally restricted to one journal) --------
-    if args.journal is not None:
-        keep_dois = {p["doi"] for p in usable if p["journal_id"] == args.journal}
+    if JOURNAL_FILTER is not None:
+        keep_dois = {p["doi"] for p in usable if p["journal_id"] == JOURNAL_FILTER}
     else:
         keep_dois = {p["doi"] for p in usable}
 
@@ -437,7 +389,7 @@ def main():
     # --- report ------------------------------------------------------------
     print(f"\nCorpus: {len(papers_out)} usable papers, {len(author_index)} author identities "
           f"with >=1 usable paper, {len(journals_out)} journal baselines."
-          + (f"  (restricted to journal {args.journal})" if args.journal else ""))
+          + (f"  (restricted to journal {JOURNAL_FILTER})" if JOURNAL_FILTER else ""))
     if all_orcids:
         print(f"ORCID grouping: {n_orcid_ident}/{len(author_index)} identities ORCID-keyed "
               f"({n_orcid_ident/max(len(author_index),1):.1%}); "
@@ -445,12 +397,11 @@ def main():
     else:
         print("ORCID grouping: springer.author_orcid not found -> name-only identities.")
 
-    os.makedirs(OUT_DIR, exist_ok=True)
-    out_path = os.path.join(
-        OUT_DIR, f"bbn_corpus{('_' + args.journal) if args.journal else ''}.json")
+    BBN_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = BBN_DIR / f"bbn_corpus{('_' + JOURNAL_FILTER) if JOURNAL_FILTER else ''}.json"
     out = {
         "model": "per_gap_corpus",
-        "journal_filter": args.journal,
+        "journal_filter": JOURNAL_FILTER,
         "config": {
             "gap_ceiling_days": GAP_CEILING_DAYS, "gap_floor_days": GAP_FLOOR_DAYS,
             "z_reference_min_n": Z_REFERENCE_MIN_N,

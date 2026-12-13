@@ -9,8 +9,10 @@ resolve_signatures() collapses that client-side and assigns an ORCID only when i
 is unambiguous -- the ORCID is the BBN's identity key, so a wrong one merges or
 splits an author and shifts n_gaps.
 
-    python dblp_orcid_extract.py --store ./dblp_store --load
-    python dblp_orcid_extract.py --store ./dblp_store --dois springer_dois.txt --out dblp_orcid_raw.tsv
+The settings are in cs1_config.py.
+
+    python dblp_orcid_extract.py --load
+    python dblp_orcid_extract.py [--store ./dblp_store --dois springer_dois.txt --out dblp_orcid_raw.tsv]
     python dblp_orcid_extract.py --selftest
 
 springer_dois.txt is one DOI per line, exported once:
@@ -25,14 +27,12 @@ import os
 import re
 import time
 from collections import defaultdict
-from pathlib import Path
+
+from cs1_config import DBLP_STORE, DOIS_PATH, DUMP_NAME, ORCID_TSV, SOLUTION_DIR, SPARQL_BATCH
 
 DBLP_PREFIX = "PREFIX dblp: <https://dblp.org/rdf/schema#>"
 
 _ORCID_RE = re.compile(r"(\d{4}-\d{4}-\d{4}-\d{3}[\dxX])")
-
-SOLUTION_DIR = Path(__file__).resolve().parents[3]
-DUMP_NAME = "dblp.nt"
 
 
 def dblp_dump():
@@ -162,14 +162,6 @@ def resolve_signatures(rows, stats=None):
     return out
 
 
-def raw_rows(rows):
-    """The historical projection, fan-out kept. Only for --no-dedupe."""
-    return [{"sdoi": r.get("sdoi"), "name": r.get("name"),
-             "ordinal": r.get("ordinal"),
-             "orcid": norm_orcid(r.get("sorcid")) or norm_orcid(r.get("corcid"))}
-            for r in rows]
-
-
 def read_dois(path):
     """One DOI per line; tolerates a BOM, quotes, blank lines and a header row."""
     if not os.path.exists(path):
@@ -211,13 +203,13 @@ def debug(store):
 def audit_orcids(store, args):
     """Report the ORCID fan-out over the first N DOIs. Writes nothing."""
     dois = read_dois(args.dois)[:args.audit]
-    print(f"Auditing {len(dois)} DOIs (batch={args.batch}) ...")
+    print(f"Auditing {len(dois)} DOIs (batch={SPARQL_BATCH}) ...")
 
     t0 = time.perf_counter()
     n_raw = n_sig = 0
     stats = {}
     worst = []
-    for batch in batched(dois, args.batch):
+    for batch in batched(dois, SPARQL_BATCH):
         rows = store.run_raw(build_query(batch))
         n_raw += len(rows)
         n_sig += len(resolve_signatures(rows, stats))
@@ -261,21 +253,20 @@ def verify_doi_matches(store, sample):
 def extract(store, args):
     dois = read_dois(args.dois)
     print(f"{len(dois)} Springer DOIs to look up.")
-    verify_doi_matches(store, dois[:args.batch])
+    verify_doi_matches(store, dois[:SPARQL_BATCH])
 
     t0 = time.perf_counter()
     n_rows = n_orcid = 0
     stats = {}
     seen_doi = set()
-    n_batches = (len(dois) + args.batch - 1) // args.batch
-    mode = "raw fan-out (historical)" if args.no_dedupe else "one row per signature"
-    print(f"Extraction, {n_batches} batches of {args.batch} DOIs -- {mode}.")
+    n_batches = (len(dois) + SPARQL_BATCH - 1) // SPARQL_BATCH
+    print(f"Extraction, {n_batches} batches of {SPARQL_BATCH} DOIs -- one row per signature.")
     with open(args.out, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, delimiter="\t")
         w.writerow(["doi", "dblp_name", "ordinal", "orcid"])
-        for bi, batch in enumerate(batched(dois, args.batch), 1):
+        for bi, batch in enumerate(batched(dois, SPARQL_BATCH), 1):
             rows = store.run_raw(build_query(batch))
-            for r in (raw_rows(rows) if args.no_dedupe else resolve_signatures(rows, stats)):
+            for r in resolve_signatures(rows, stats):
                 seen_doi.add(r["sdoi"])
                 orcid = r["orcid"] or ""
                 w.writerow([r["sdoi"], r["name"] or "", r["ordinal"] or "", orcid])
@@ -287,7 +278,7 @@ def extract(store, args):
 
     matched = len(seen_doi)
     print(f"\nElapsed: {time.perf_counter() - t0:.1f} s "
-          f"({len(dois)} DOIs, batch={args.batch}, {mode}).")
+          f"({len(dois)} DOIs, batch={SPARQL_BATCH}, one row per signature).")
     print(f"Wrote {args.out}: {n_rows} signature rows for "
           f"{matched}/{len(dois)} DOIs ({matched / max(len(dois), 1):.1%} found in DBLP); "
           f"{n_orcid} rows carry an ORCID ({n_orcid / max(n_rows, 1):.1%}).")
@@ -303,18 +294,15 @@ def extract(store, args):
 
 def main():
     ap = argparse.ArgumentParser(description="Project DBLP ORCIDs for Springer DOIs.")
-    ap.add_argument("--store", help="path to an on-disk pyoxigraph store")
+    ap.add_argument("--store", default=DBLP_STORE, help="path to an on-disk pyoxigraph store")
     ap.add_argument("--load", action="store_true",
                     help=f"bulk-load {DUMP_NAME} from {SOLUTION_DIR} into --store, then exit")
-    ap.add_argument("--dois", default="springer_dois.txt", help="one DOI per line")
-    ap.add_argument("--out", default="dblp_orcid_raw.tsv")
-    ap.add_argument("--batch", type=int, default=200, help="DOIs per SPARQL VALUES block")
+    ap.add_argument("--dois", default=DOIS_PATH, help="one DOI per line")
+    ap.add_argument("--out", default=ORCID_TSV, help="the projection, one row per signature")
     ap.add_argument("--read-only", action="store_true",
                     help="open --store without the write lock (pyoxigraph >= 0.4)")
     ap.add_argument("--audit", type=int, metavar="N",
                     help="report the ORCID fan-out over the first N DOIs; writes nothing")
-    ap.add_argument("--no-dedupe", action="store_true",
-                    help="reproduce the historical raw output, fan-out and all")
     ap.add_argument("--debug", action="store_true", help="inspect the store (diagnose 0-match)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -322,9 +310,9 @@ def main():
     if args.selftest:
         return selftest()
 
-    if not args.store:
-        raise SystemExit("Provide --store <path>.")
-    store = OxigraphStore(args.store, read_only=args.read_only)
+    if not args.load and not os.path.isdir(args.store):
+        raise SystemExit(f"dblp store not found at {args.store}; run with --load first.")
+    store = OxigraphStore(str(args.store), read_only=args.read_only)
 
     if args.load:
         return store.load()
@@ -402,10 +390,6 @@ def selftest():
           orcids([row("10.1/f", "H", "1", "0000-0003-4444-5555", "0000-0003-9999-0001"),
                   row("10.1/f", "H", "1", "0000-0003-4444-5555", "0000-0003-9999-0002")])
           == ["0000-0003-4444-5555"])
-
-    check("--no-dedupe keeps one row per candidate ORCID",
-          len(raw_rows([row("10.1/c", "E Five", "5", corcid=f"0000-0002-0000-000{i}")
-                        for i in (1, 2, 3)])) == 3)
 
     print("\nSELFTEST:", "ALL PASS" if ok else "FAILURES PRESENT")
     if not ok:
