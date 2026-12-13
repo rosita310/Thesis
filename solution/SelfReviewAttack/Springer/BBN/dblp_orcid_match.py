@@ -23,8 +23,8 @@ The BBN grouping key then becomes hybrid: ORCID where present, else the name
 string (handled in bbn_extract -- a later step). This script only builds the map
 and reports coverage.
 
-Run from BBN/ with the scraper venv (DB via pyodbc):
-    python dblp_orcid_match.py --tsv dblp_orcid_raw.tsv
+The settings are in cs1_config.py. Run from BBN/ with the scraper venv (DB via pyodbc):
+    python dblp_orcid_match.py [--tsv dblp_orcid_raw.tsv]
     python dblp_orcid_match.py --selftest        # name-matching validation, no DB
 """
 
@@ -39,9 +39,7 @@ import sys
 import unicodedata
 from collections import defaultdict
 
-SCHEMA = "springer"
-ENV_PATH = "../../../.env"
-OUT_TABLE = "author_orcid"
+from cs1_config import ENV_PATH, INSERT_BATCH, ORCID_TABLE, ORCID_TSV, SCHEMA
 
 _HOMONYM_SUFFIX = re.compile(r"\s+\d{4}$")     # DBLP disambiguation suffix, e.g. "Wei Wang 0001"
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
@@ -182,7 +180,7 @@ def load_dblp_tsv(path):
 
 def main():
     parser = argparse.ArgumentParser(description="Match DBLP ORCIDs to springer authors.")
-    parser.add_argument("--tsv", default="dblp_orcid_raw.tsv",
+    parser.add_argument("--tsv", default=ORCID_TSV,
                         help="DBLP projection from dblp_orcid_extract.py")
     parser.add_argument("--selftest", action="store_true", help="run matching validation and exit")
     args = parser.parse_args()
@@ -224,19 +222,18 @@ def main():
                              "retrieved_at": now})
 
     # --- (re)build the mapping table --------------------------------------
-    db.execute_query(f'DROP TABLE IF EXISTS "{SCHEMA}"."{OUT_TABLE}"')
-    db.create_table(SCHEMA, OUT_TABLE, {c: 0 for c in
+    db.execute_query(f'DROP TABLE IF EXISTS "{SCHEMA}"."{ORCID_TABLE}"')
+    db.create_table(SCHEMA, ORCID_TABLE, {c: 0 for c in
                     ["doi", "springer_name", "dblp_name", "orcid", "ordinal",
                      "match_method", "retrieved_at"]})
-    BATCH = 5000
-    for i in range(0, len(out_rows), BATCH):
-        db.insert_into(SCHEMA, OUT_TABLE, out_rows[i:i + BATCH])
+    for i in range(0, len(out_rows), INSERT_BATCH):
+        db.insert_into(SCHEMA, ORCID_TABLE, out_rows[i:i + INSERT_BATCH])
 
     # --- coverage report ---------------------------------------------------
     total = len(out_rows)
     orcid_exact = counts["matched_orcid"]
     orcid_loose = counts["matched_orcid_loose"]
-    print(f"\nWrote {SCHEMA}.{OUT_TABLE}: {total} author rows")
+    print(f"\nWrote {SCHEMA}.{ORCID_TABLE}: {total} author rows")
     print(f"  springer DOIs with a DBLP match: {dois_with_dblp}/{len(springer_by_doi)} "
           f"({dois_with_dblp/max(len(springer_by_doi),1):.1%})")
     for m in ("matched_orcid", "matched_orcid_loose", "matched_no_orcid",

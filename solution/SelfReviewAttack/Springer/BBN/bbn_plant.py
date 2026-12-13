@@ -9,6 +9,8 @@ Only papers of a peer-reviewed article type (normal_type) are planted, one autho
 time. A simplification: mu_j/sigma_j and the bin edges stay those of the corpus, though the
 planted gaps would move them a little.
 
+The settings are in cs1_config.py.
+
     python bbn_plant.py [--in bbn_baselines/bbn_corpus.json]
 """
 
@@ -16,18 +18,16 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
-import os
 import random
 import statistics
+from pathlib import Path
 
-from bbn_extract import GAP_FLOOR_DAYS
-from bbn_infer import (ALPHA, ALPHA_SWEEP, DEFAULT_IN, MANIP_DIST, MANIP_SWEEP, PLANT_AUTHORS,
-                       PLANT_DAYS, PLANT_PAPERS, PLANT_SEED, PRIOR, PRIOR_SWEEP,
-                       REMAIN_THRESHOLD, Z_OUTER_PCT_DEFAULT, Z_OUTER_PCT_SWEEP, _bin_of,
-                       _edges_for_outer, build_pooled, fmt_p, rank_corpus, rebin_corpus,
-                       score_author)
+from bbn_infer import (DEFAULT_IN, _bin_of, _edges_for_outer, build_pooled, fmt_p, load_corpus,
+                       rank_corpus, rebin_corpus, score_author)
+from cs1_config import (ALPHA, ALPHA_SWEEP, GAP_FLOOR_DAYS, MANIP_DIST, MANIP_SWEEP,
+                        PLANT_AUTHORS, PLANT_DAYS, PLANT_PAPERS, PLANT_SEED, PRIOR, PRIOR_SWEEP,
+                        REMAIN_THRESHOLD, Z_OUTER_PCT_DEFAULT, Z_OUTER_PCT_SWEEP)
 
 # The sensitivity sweeps of bbn_infer.py, one setting changed at a time; outer_pct re-bins
 # the corpus at another mild_fast/typical edge.
@@ -150,14 +150,15 @@ def draw(authors, gaps_by_author, n_authors=PLANT_AUTHORS, seed=PLANT_SEED) -> d
 def run(data, variants=VARIANTS, days_grid=PLANT_DAYS, paper_counts=PLANT_PAPERS,
         n_authors=PLANT_AUTHORS, seed=PLANT_SEED):
     """(the pool size, one result row per days, number of self-reviewed papers and variant).
-    A variant re-binned at a percentile the corpus lacks is skipped."""
+    A variant re-binned at a percentile the corpus lacks raises a ValueError."""
     pcts = data["config"].get("z_percentiles", {})
     corpora, settings = {}, {}
     for name, kwargs in variants.items():
         kwargs = dict(kwargs)
         outer_pct = kwargs.pop("outer_pct", None)
         if outer_pct is not None and f"p{outer_pct}" not in pcts:
-            continue
+            raise ValueError(f"variant {name!r}: the corpus has no p{outer_pct} in "
+                             f"config.z_percentiles")
         corpora[name] = (data if outer_pct is None else rebin_corpus(data, outer_pct),
                          edges_of(data, outer_pct))
         settings[name] = kwargs
@@ -195,11 +196,8 @@ def print_results(results) -> None:
 def main():
     parser = argparse.ArgumentParser(description="CS1 planted attacks on the self-review BBN.")
     parser.add_argument("--in", dest="in_path", default=DEFAULT_IN, help="corpus JSON from extract")
-    in_path = parser.parse_args().in_path
-    if not os.path.exists(in_path):
-        raise SystemExit(f"Run bbn_extract.py first; {in_path} not found.")
-    with open(in_path, encoding="utf-8") as f:
-        data = json.load(f)
+    in_path = Path(parser.parse_args().in_path)
+    data = load_corpus(in_path)
     n_pool, results = run(data)
     n = results[0]["authors"] if results else 0
     print(f"pool: {n_pool} scored authors that no variant leaves; planted {n}"
@@ -207,7 +205,7 @@ def main():
           + f", seed {PLANT_SEED}, one author at a time; too few: authors with fewer "
           f"peer-reviewed papers than asked\n")
     print_results(results)
-    out_path = os.path.join(os.path.dirname(os.path.abspath(in_path)), "bbn_cs1_planted.csv")
+    out_path = in_path.resolve().parent / "bbn_cs1_planted.csv"
     with open(out_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()

@@ -11,6 +11,7 @@ from collections import defaultdict
 
 import bbn_plant as plant
 from bbn_infer import _bin_of, rank_corpus, rebin_corpus
+from cs1_config import GAP_CEILING_DAYS, GAP_FLOOR_DAYS
 
 _failures = 0
 
@@ -31,10 +32,10 @@ def check(label, condition):
 
 
 def paper(days, journal="J0", article_type="normal_type"):
-    z = (math.log(max(days, 0.5)) - MU) / SIGMA
+    z = (math.log(max(days, GAP_FLOOR_DAYS)) - MU) / SIGMA
     return {"journal_id": journal, "gap_days": days, "z": round(z, 3),
             "z_bin": _bin_of(z, EDGE_TUPLES), "article_type": article_type,
-            "page_class": "normal", "above_ceiling": days > 924}
+            "page_class": "normal", "above_ceiling": days > GAP_CEILING_DAYS}
 
 
 def with_counts(data):
@@ -77,9 +78,9 @@ def test_self_review():
     check("z from the journal's mu/sigma of ln(gap), binned with the corpus edges",
           (s["gap_days"], s["z"], s["z_bin"]) == (7, round(z, 3), "very_extreme"))
     check("a planted paper is no longer above the ceiling", s["above_ceiling"] is False)
-    check("the gap is floored at half a day",
+    check(f"the gap is floored at GAP_FLOOR_DAYS ({GAP_FLOOR_DAYS})",
           plant.self_review(paper(100), 0, REFERENCE, EDGE_TUPLES)["z"]
-          == round((math.log(0.5) - MU) / SIGMA, 3))
+          == round((math.log(GAP_FLOOR_DAYS) - MU) / SIGMA, 3))
     short = paper(2)
     check("a shorter real gap is kept", plant.self_review(short, 7, REFERENCE, EDGE_TUPLES) is short)
     check("so is an equal one", plant.self_review(paper(7), 7, REFERENCE, EDGE_TUPLES) == paper(7))
@@ -181,8 +182,6 @@ def test_monotone():
     for name, kwargs in plant.VARIANTS.items():
         kwargs = dict(kwargs)
         outer_pct = kwargs.pop("outer_pct", None)
-        if outer_pct is not None and f"p{outer_pct}" not in PERCENTILES:
-            continue
         scored = data if outer_pct is None else rebin_corpus(data, outer_pct)
         p = {(days, n): {r["ident"]: r["p_baseline"] for r in plant.rank_alone(
                 scored, plant.edges_of(data, outer_pct), REFERENCE, order, days, n, **kwargs)}
@@ -198,14 +197,20 @@ def test_monotone():
 def test_run():
     print("\n-- the test --")
     data = corpus()
-    variants = {"default": {}, "p10": {"outer_pct": 10}, "p20": {"outer_pct": 20},
-                "prior 0.8": {"prior": 0.8}}
+    variants = {"default": {}, "p10": {"outer_pct": 10}, "prior 0.8": {"prior": 0.8}}
     n_pool, results = plant.run(data, variants=variants, days_grid=[1, 14],
                                 paper_counts=[1, 3, "100%"], n_authors=10, seed=0)
     check("every author is scored and left by every variant", n_pool == 30)
-    check("one row per days, number of papers and variant; p20 is not in the corpus",
+    check("one row per days, number of papers and variant",
           len(results) == 2 * 3 * 3 and {r["variant"] for r in results}
           == {"default", "p10", "prior 0.8"})
+    try:
+        plant.run(data, variants={**variants, "p20": {"outer_pct": 20}}, days_grid=[1],
+                  paper_counts=[1], n_authors=1, seed=0)
+        raised = False
+    except ValueError:
+        raised = True
+    check("a variant at a percentile the corpus lacks (p20) fails, not skipped", raised)
     check("ten of them drawn", all(r["authors"] == 10 for r in results))
     every = [r for r in results if r["papers"] == "100%"]
     check("100% is too few for every author with a fast-type paper",

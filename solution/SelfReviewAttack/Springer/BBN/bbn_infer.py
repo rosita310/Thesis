@@ -10,7 +10,7 @@ below N_min. Above-ceiling papers are gaps like any other.
 Writes bbn_baselines/bbn_ranking.csv and bbn_baselines/bbn_scored.json (every scored
 author with the evidence per gap, lowest W first).
 
-Run from this directory (BBN/), any venv (stdlib only):
+The settings are in cs1_config.py. Run from this directory (BBN/), any venv (stdlib only):
     python bbn_infer.py                  # score the corpus
     python bbn_infer.py --in bbn_baselines/bbn_corpus_10623.json
     python bbn_infer.py --selftest       # synthetic validation, no data file
@@ -23,10 +23,19 @@ import csv
 import io
 import json
 import math
-import os
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
+
+from cs1_config import (ALPHA, ALPHA_SWEEP, BBN_DIR, ENTRY_GATE_Z, FALLBACK_MIN_N, MANIP_DIST,
+                        MANIP_SWEEP, MIN_RECORD, PRIOR, PRIOR_SWEEP, PSEUDO_COUNT,
+                        REMAIN_THRESHOLD, Z_OUTER_PCT_DEFAULT, Z_OUTER_PCT_SWEEP)
+
+DEFAULT_IN = BBN_DIR / "bbn_corpus.json"
+
+# Console layout only.
+SWEEP_PRINT_CAP = 12         # cap printed sensitivity rows
 
 _ORCID_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
 
@@ -34,57 +43,21 @@ _ORCID_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
 def _is_orcid(s):
     return bool(_ORCID_RE.match(s or ""))
 
-# ---------------------------------------------------------------------------
-# CONFIG
-# ---------------------------------------------------------------------------
 
-DEFAULT_IN = os.path.join(os.path.dirname(__file__), "bbn_baselines", "bbn_corpus.json")
-OUT_DIR = os.path.join(os.path.dirname(__file__), "bbn_baselines")
-
-ENTRY_GATE_Z = -3.0                      # Westerbaan's outlier cut: a gap with z below this
-
-PRIOR = 0.95                             # pi = P(H=1)
-PRIOR_SWEEP = [0.99, 0.98, 0.95, 0.90, 0.80]
-
-ALPHA = 0.50                             # alpha: manipulated share of an attacking author's papers
-ALPHA_SWEEP = [0.10, 0.20, 0.30, 0.40, 0.50]
-
-# m(b): the bin distribution of a manipulated paper's gap.
-MANIP_DIST = {"typical": 0.0, "mild_fast": 0.10, "extreme": 0.25,
-              "very_extreme": 0.40, "ultra_extreme": 0.25}
-# Alternative shapes for m(b).
-MANIP_SWEEP = {
-    "default":   {"typical": 0.0, "mild_fast": 0.10, "extreme": 0.25, "very_extreme": 0.40, "ultra_extreme": 0.25},
-    "deep-tail": {"typical": 0.0, "mild_fast": 0.05, "extreme": 0.15, "very_extreme": 0.30, "ultra_extreme": 0.50},
-    "uniform":   {"typical": 0.0, "mild_fast": 0.25, "extreme": 0.25, "very_extreme": 0.25, "ultra_extreme": 0.25},
-    "shallow":   {"typical": 0.0, "mild_fast": 0.40, "extreme": 0.30, "very_extreme": 0.20, "ultra_extreme": 0.10},
-}
-
-PSEUDO_COUNT = 0.5                        # lambda: added to every bin of the baseline distribution
-
-MIN_RECORD = 5                            # n_min: gaps an author needs to be scored
-
-FALLBACK_MIN_N = 30                       # N_min: papers a fallback level needs
-
-REMAIN_THRESHOLD = 0.50                   # P(H=1 | E) below this remains on the outlier list
-
-SWEEP_PRINT_CAP = 12                      # cap printed sensitivity rows
-
-# Percentiles for the mild_fast/typical edge in the sensitivity sweep; 15 is the extract's.
-Z_OUTER_PCT_SWEEP = [10, 15, 20, 25]
-Z_OUTER_PCT_DEFAULT = 15
-
-# ---------------------------------------------------------------------------
-# Planted attacks (bbn_plant.py)
-# ---------------------------------------------------------------------------
-
-# A self-reviewed paper: its gap becomes PLANT_DAYS days, or stays if it is shorter already.
-PLANT_DAYS = [1, 3, 7, 14, 30]
-# Self-reviewed papers per author: a number, or a share of the author's papers, rounded up.
-# Only papers of a peer-reviewed article type (normal_type) are planted.
-PLANT_PAPERS = [1, 2, 3, "25%", "50%", "100%"]
-PLANT_AUTHORS = 500                       # drawn from the scored authors that no variant leaves
-PLANT_SEED = 1
+def load_corpus(in_path):
+    """Read a corpus JSON from bbn_extract.py and check that m(b) fits its bins and that it
+    holds every percentile of the z-edge sweep."""
+    in_path = Path(in_path)
+    if not in_path.exists():
+        raise SystemExit(f"Run bbn_extract.py first; {in_path} not found.")
+    data = json.loads(in_path.read_text(encoding="utf-8"))
+    assert set(MANIP_DIST) == set(data["config"]["z_bins"]), "MANIP_DIST keys must match z_bins"
+    pcts = data["config"].get("z_percentiles", {})
+    missing = [f"p{px}" for px in Z_OUTER_PCT_SWEEP if f"p{px}" not in pcts]
+    if Z_OUTER_PCT_DEFAULT not in Z_OUTER_PCT_SWEEP or missing:
+        raise SystemExit(f"Z_OUTER_PCT_SWEEP must hold Z_OUTER_PCT_DEFAULT and only percentiles "
+                         f"in the corpus's config.z_percentiles (Z_PERCENTILES); missing: {missing}")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -333,38 +306,24 @@ def fmt_p(p):
 def main():
     parser = argparse.ArgumentParser(description="BBN author-centric inference.")
     parser.add_argument("--in", dest="in_path", default=DEFAULT_IN, help="corpus JSON from extract")
-    parser.add_argument("--threshold", type=float, default=REMAIN_THRESHOLD,
-                        help="P(H=1 | E) below which an author remains on the outlier list")
-    parser.add_argument("--entry-gate-z", type=float, default=ENTRY_GATE_Z,
-                        help="entry gate: on the outlier list with a gap whose z is below this")
-    parser.add_argument("--min-record", type=int, default=MIN_RECORD,
-                        help="minimum record n_min: gaps an author needs to be scored")
     parser.add_argument("--selftest", action="store_true", help="run synthetic validation and exit")
     args = parser.parse_args()
 
     if args.selftest:
         return selftest()
 
-    if not os.path.exists(args.in_path):
-        raise SystemExit(f"Run bbn_extract.py first; {args.in_path} not found.")
-    with open(args.in_path, encoding="utf-8") as f:
-        data = json.load(f)
+    data = load_corpus(args.in_path)
+    rows, journals, pooled, bins = rank_corpus(data)
+    remaining = [r for r in rows if r["p_baseline"] < REMAIN_THRESHOLD]
 
-    assert set(MANIP_DIST) == set(data["config"]["z_bins"]), "MANIP_DIST keys must match z_bins"
-
-    rows, journals, pooled, bins = rank_corpus(data, ALPHA, PRIOR,
-                                               entry_gate_z=args.entry_gate_z,
-                                               min_record=args.min_record)
-    remaining = [r for r in rows if r["p_baseline"] < args.threshold]
-
-    print(f"Model: {data['model']} | entry_gate_z={args.entry_gate_z} | "
-          f"min_record={args.min_record} | alpha={ALPHA} | "
+    print(f"Model: {data['model']} | entry_gate_z={ENTRY_GATE_Z} | "
+          f"min_record={MIN_RECORD} | alpha={ALPHA} | "
           f"prior P(H=1)={PRIOR} | MANIP_DIST={MANIP_DIST}")
-    print(f"Scored {len(rows)} authors (>=1 gap with z < {args.entry_gate_z}); "
-          f"{len(remaining)} below threshold {args.threshold}.")
+    print(f"Scored {len(rows)} authors (>=1 gap with z < {ENTRY_GATE_Z}); "
+          f"{len(remaining)} below threshold {REMAIN_THRESHOLD}.")
 
     # --- ranking CSV (all scored authors) ---------------------------------
-    rank_path = os.path.join(OUT_DIR, "bbn_ranking.csv")
+    rank_path = BBN_DIR / "bbn_ranking.csv"
     cols = ["name", "orcid", "p_baseline", "woe", "n_gaps", "n_non_typical", "n_journals",
             "lowest_z", "lowest_bin"]
     with open(rank_path, "w", encoding="utf-8", newline="") as f:
@@ -385,15 +344,15 @@ def main():
         authors_out.append({
             "name": r["name"], "orcid": r["orcid"], "p_baseline": r["p_baseline"],
             "woe": round(r["woe"], 3),
-            "remains": r["p_baseline"] < args.threshold,
+            "remains": r["p_baseline"] < REMAIN_THRESHOLD,
             "n_gaps": r["n_gaps"], "n_non_typical": r["n_non_typical"],
             "n_journals": r["n_journals"],
             "gaps": detail,
         })
-    json_path = os.path.join(OUT_DIR, "bbn_scored.json")
+    json_path = BBN_DIR / "bbn_scored.json"
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump({"entry_gate_z": args.entry_gate_z, "alpha": ALPHA, "prior": PRIOR,
-                   "remain_threshold": args.threshold, "manip_dist": MANIP_DIST,
+        json.dump({"entry_gate_z": ENTRY_GATE_Z, "alpha": ALPHA, "prior": PRIOR,
+                   "remain_threshold": REMAIN_THRESHOLD, "manip_dist": MANIP_DIST,
                    "n_scored": len(authors_out),
                    "n_remaining": sum(1 for a in authors_out if a["remains"]),
                    "authors": authors_out},
@@ -461,9 +420,8 @@ def main():
         print("  (in-common = authors remaining under both; |Drank| = shift in rank among the "
               "remaining)")
         for sname, mdist in MANIP_SWEEP.items():
-            rows_s, *_ = rank_corpus(data, ALPHA, PRIOR, manip=mdist,
-                                     entry_gate_z=args.entry_gate_z, min_record=args.min_record)
-            sl_s = [r for r in rows_s if r["p_baseline"] < args.threshold]
+            rows_s, *_ = rank_corpus(data, manip=mdist)
+            sl_s = [r for r in rows_s if r["p_baseline"] < REMAIN_THRESHOLD]
             pos_s = {r["ident"]: i for i, r in enumerate(sl_s)}
             common = default_set & set(pos_s)
             shifts = sorted(abs(default_pos[i] - pos_s[i]) for i in common)
@@ -472,46 +430,38 @@ def main():
                   f"median|Drank|={med:<4} max|Drank|={shifts[-1] if shifts else 0}")
 
         # --- the mild_fast/typical edge; the other edges and the outlier list stay ---
-        pcts = data.get("config", {}).get("z_percentiles", {})
-        needed = [px for px in Z_OUTER_PCT_SWEEP if f"p{px}" in pcts]
-        if f"p{Z_OUTER_PCT_DEFAULT}" in pcts and len(needed) >= 2:
-            reb_rows = {px: rank_corpus(rebin_corpus(data, px), ALPHA, PRIOR,
-                                        entry_gate_z=args.entry_gate_z,
-                                        min_record=args.min_record)[0] for px in needed}
-            reb_def = rebin_corpus(data, Z_OUTER_PCT_DEFAULT)["papers"]
-            drift = sum(1 for d, p in reb_def.items()
-                        if p.get("z_bin") != data["papers"][d].get("z_bin"))
-            print(f"\n=== Z-EDGE (typical boundary p_x) SENSITIVITY  (P(H=1|E), alpha={ALPHA}, "
-                  f"prior={PRIOR}; top {len(sweep)}) ===")
-            print(f"  (only the mild_fast/typical edge moves; outlier list fixed by z<{args.entry_gate_z}. "
-                  f"rebuilt-p{Z_OUTER_PCT_DEFAULT} vs stored z_bin: {drift} papers differ.)")
-            print("  p_x    " + "  ".join(f"{l:>11}" for l in labels))
-            for px in needed:
-                by_ident = {r["ident"]: r for r in reb_rows[px]}
-                line = f"  p{px:<5}"
-                for r in sweep:
-                    rr = by_ident.get(r["ident"])
-                    line += f"  {(fmt_p(rr['p_baseline']) if rr else '--'):>11}"
-                print(line)
+        reb_rows = {px: rank_corpus(rebin_corpus(data, px))[0] for px in Z_OUTER_PCT_SWEEP}
+        reb_def = rebin_corpus(data, Z_OUTER_PCT_DEFAULT)["papers"]
+        drift = sum(1 for d, p in reb_def.items()
+                    if p.get("z_bin") != data["papers"][d].get("z_bin"))
+        print(f"\n=== Z-EDGE (typical boundary p_x) SENSITIVITY  (P(H=1|E), alpha={ALPHA}, "
+              f"prior={PRIOR}; top {len(sweep)}) ===")
+        print(f"  (only the mild_fast/typical edge moves; outlier list fixed by z<{ENTRY_GATE_Z}. "
+              f"rebuilt-p{Z_OUTER_PCT_DEFAULT} vs stored z_bin: {drift} papers differ.)")
+        print("  p_x    " + "  ".join(f"{l:>11}" for l in labels))
+        for px in Z_OUTER_PCT_SWEEP:
+            by_ident = {r["ident"]: r for r in reb_rows[px]}
+            line = f"  p{px:<5}"
+            for r in sweep:
+                rr = by_ident.get(r["ident"])
+                line += f"  {(fmt_p(rr['p_baseline']) if rr else '--'):>11}"
+            print(line)
 
-            ref_sl = [r for r in reb_rows[Z_OUTER_PCT_DEFAULT] if r["p_baseline"] < args.threshold]
-            ref_pos = {r["ident"]: i for i, r in enumerate(ref_sl)}
-            ref_set = set(ref_pos)
-            print(f"\n=== Z-EDGE RANKING STABILITY vs p{Z_OUTER_PCT_DEFAULT}  "
-                  f"(p{Z_OUTER_PCT_DEFAULT} remaining n={len(ref_set)}) ===")
-            print("  (in-common = authors remaining under both; |Drank| = shift in rank among the "
-                  "remaining)")
-            for px in needed:
-                sl_s = [r for r in reb_rows[px] if r["p_baseline"] < args.threshold]
-                pos_s = {r["ident"]: i for i, r in enumerate(sl_s)}
-                common = ref_set & set(pos_s)
-                shifts = sorted(abs(ref_pos[i] - pos_s[i]) for i in common)
-                med = shifts[len(shifts) // 2] if shifts else 0
-                print(f"  p{px:<5} size={len(sl_s):<5} in-common={len(common):>4}/{len(ref_set):<4} "
-                      f"median|Drank|={med:<4} max|Drank|={shifts[-1] if shifts else 0}")
-        else:
-            print("\n=== Z-EDGE SENSITIVITY skipped: corpus lacks config.z_percentiles "
-                  f"for p{Z_OUTER_PCT_DEFAULT} and neighbours ===")
+        ref_sl = [r for r in reb_rows[Z_OUTER_PCT_DEFAULT] if r["p_baseline"] < REMAIN_THRESHOLD]
+        ref_pos = {r["ident"]: i for i, r in enumerate(ref_sl)}
+        ref_set = set(ref_pos)
+        print(f"\n=== Z-EDGE RANKING STABILITY vs p{Z_OUTER_PCT_DEFAULT}  "
+              f"(p{Z_OUTER_PCT_DEFAULT} remaining n={len(ref_set)}) ===")
+        print("  (in-common = authors remaining under both; |Drank| = shift in rank among the "
+              "remaining)")
+        for px in Z_OUTER_PCT_SWEEP:
+            sl_s = [r for r in reb_rows[px] if r["p_baseline"] < REMAIN_THRESHOLD]
+            pos_s = {r["ident"]: i for i, r in enumerate(sl_s)}
+            common = ref_set & set(pos_s)
+            shifts = sorted(abs(ref_pos[i] - pos_s[i]) for i in common)
+            med = shifts[len(shifts) // 2] if shifts else 0
+            print(f"  p{px:<5} size={len(sl_s):<5} in-common={len(common):>4}/{len(ref_set):<4} "
+                  f"median|Drank|={med:<4} max|Drank|={shifts[-1] if shifts else 0}")
 
 
 # ---------------------------------------------------------------------------
