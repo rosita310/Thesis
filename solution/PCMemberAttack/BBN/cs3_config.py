@@ -79,10 +79,11 @@ STATES = ["typical", "mild", "high", "extreme"]
 SURPLUS_EDGES = [5, 10, 20]
 # A seat outside typical with depth d >= DEPTH_EDGE is deep.
 DEPTH_EDGE = 1.5
-# The band beta: lower edges of every band after the first, of the expected count E with the
-# member's own rate, and of the member's publications with the peer rate.
-EXPECTED_BANDS = [0.5, 2, 5, 15, 50]
-PUBS_BANDS = [15, 60, 180]
+# The seats form two plates by rate_source, each with its own covariate and its own baseline
+# table: the expected count E for seats with an off-power rate, the member's publications for
+# seats with the peer rate only. The lower edges of every range of the covariate after the first.
+EXPECTED_RANGES = [0.5, 2, 5, 15, 50]
+PUBS_RANGES = [15, 60, 180]
 
 MIN_SEATS = 5                # n_min: a member is scored with at least this many seats
 

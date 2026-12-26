@@ -4,8 +4,10 @@ the corpus, bbn_cs3_ranking.csv (the members who pass the gate),
 bbn_cs3_ranking_ungated.csv (every scored member) and bbn_cs3_scored.json (every scored
 member with the per-seat evidence).
 
-The network is H -> t <- q, beta: the state t of a seat (the bin of its surplus and whether
-it is deep), with the rate source q and the band beta as covariates.
+The network is H -> t: the state t of a seat (the bin of its surplus and whether it is deep).
+The seats form two plates by rate_source, each with its own covariate and its own baseline
+table: the expected count E for seats with an off-power rate, g(t | E), and the member's
+publications for seats with the peer rate only, g(t | pubs).
 
     python bbn_infer.py [--in bbn/bbn_cs3_corpus.json]
 """
@@ -20,9 +22,10 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from cs3_config import (ALPHA, BBN_DIR, DEEP_SHARE, DEPTH_EDGE, EXPECTED_BANDS, FALLBACK_MIN_N,
-                        GATE_REFERENCES, MANIP_DIST, MIN_SEATS, PRIOR, PSEUDO_COUNT, PUBS_BANDS,
-                        REMAIN_THRESHOLD, STATES, SURPLUS_EDGES, WATCH_PIDS)
+from cs3_config import (ALPHA, BBN_DIR, DEEP_SHARE, DEPTH_EDGE, EXPECTED_RANGES,
+                        FALLBACK_MIN_N, GATE_REFERENCES, MANIP_DIST, MIN_SEATS, PRIOR,
+                        PSEUDO_COUNT, PUBS_RANGES, REMAIN_THRESHOLD, STATES, SURPLUS_EDGES,
+                        WATCH_PIDS)
 
 DEFAULT_IN = BBN_DIR / "bbn_cs3_corpus.json"
 DEEP = " deep"
@@ -43,7 +46,7 @@ def load_corpus(in_path):
 
 
 # ---------------------------------------------------------------------------
-# The evidence of a seat: its state t and band beta
+# The evidence of a seat: its state t and the covariate of its plate
 # ---------------------------------------------------------------------------
 
 def evidence_states(states=STATES) -> list[str]:
@@ -83,40 +86,40 @@ def seat_state(surplus, depth, edges=SURPLUS_EDGES, depth_edge=DEPTH_EDGE,
     return state + DEEP if deep else state
 
 
-def band_label(value, bands) -> str:
-    """'<0.5', '0.5-2', '2-5', '>=5' for the bands [0.5, 2, 5]."""
-    i = bisect_right(bands, value)
+def range_label(value, ranges) -> str:
+    """'<0.5', '0.5-2', '2-5', '>=5' for the ranges [0.5, 2, 5]."""
+    i = bisect_right(ranges, value)
     if i == 0:
-        return f"<{bands[0]:g}"
-    if i == len(bands):
-        return f">={bands[-1]:g}"
-    return f"{bands[i - 1]:g}-{bands[i]:g}"
+        return f"<{ranges[0]:g}"
+    if i == len(ranges):
+        return f">={ranges[-1]:g}"
+    return f"{ranges[i - 1]:g}-{ranges[i]:g}"
 
 
-def seat_band(seat, bands=EXPECTED_BANDS, pubs_bands=PUBS_BANDS) -> str:
-    """beta: the band of the expected count; with the peer rate, of the member's
-    publications."""
+def seat_covariate(seat, ranges=EXPECTED_RANGES, pubs_ranges=PUBS_RANGES) -> str:
+    """The covariate of the seat's plate: the range of the expected count E with an off-power
+    rate, of the member's publications with the peer rate only."""
     if seat["rate_source"] == "peers":
-        return "pubs " + band_label(seat["publications"], pubs_bands)
-    return "expected " + band_label(seat["expected"], bands)
+        return "pubs " + range_label(seat["publications"], pubs_ranges)
+    return "expected " + range_label(seat["expected"], ranges)
 
 
-def classify(seat, edges=SURPLUS_EDGES, bands=EXPECTED_BANDS, pubs_bands=PUBS_BANDS,
+def classify(seat, edges=SURPLUS_EDGES, ranges=EXPECTED_RANGES, pubs_ranges=PUBS_RANGES,
              depth_edge=DEPTH_EDGE) -> dict:
     surplus, depth = seat["citations"] - seat["expected"], seat_depth(seat)
     return {**seat, "surplus": surplus, "depth": depth, "bin": surplus_bin(surplus, edges),
             "state": seat_state(surplus, depth, edges, depth_edge),
-            "band": seat_band(seat, bands, pubs_bands)}
+            "covariate": seat_covariate(seat, ranges, pubs_ranges)}
 
 
 # ---------------------------------------------------------------------------
-# The baseline distribution g(t | q, beta): leave-one-member-out, smoothing and fallback
+# The baseline distribution g(t | E) or g(t | pubs): leave-one-member-out, smoothing, fallback
 # ---------------------------------------------------------------------------
 
 def cells(seat) -> list[tuple]:
     """The baseline cells of a seat, narrowest first: its conference, its CORE rank,
-    all conferences; each with the seat's rate source and band."""
-    return [(level, key, seat["rate_source"], seat["band"]) for level, key in
+    all conferences; each within the seat's plate (rate_source) and covariate range."""
+    return [(level, key, seat["rate_source"], seat["covariate"]) for level, key in
             (("conference", seat["conference"]), ("core_rank", seat["core_rank"]),
              ("pooled", ""))]
 
@@ -137,8 +140,9 @@ def smooth(counts, states=EVIDENCE_STATES):
 
 
 def baseline_dist(counts, seat, own_counts, min_n=FALLBACK_MIN_N, states=EVIDENCE_STATES):
-    """g(t | q, beta) at the narrowest level that keeps `min_n` seats once the member's own
-    (`own_counts`) are left out; the pooled level regardless. Returns (smoothed_dist, level)."""
+    """The baseline of the seat's plate, g(t | E) or g(t | pubs), at the narrowest level that
+    keeps `min_n` seats once the member's own (`own_counts`) are left out; the pooled level
+    regardless. Returns (smoothed_dist, level)."""
     for cell in cells(seat):
         left = {s: counts[cell].get(s, 0) - own_counts.get(cell, {}).get(s, 0)
                 for s in states}
@@ -190,7 +194,7 @@ def seat_detail(seat, baseline, level, lr) -> dict:
         "surplus": round(seat["surplus"], 4),
         "depth": None if seat["depth"] is None else round(seat["depth"], 4),
         "bin": seat["bin"], "state": seat["state"], "rate_source": seat["rate_source"],
-        "band": seat["band"], "fallback_level": level,
+        "covariate": seat["covariate"], "fallback_level": level,
         "baseline_p": round(baseline[seat["state"]], 6),
         "lr": round(lr, 6), "woe": round(math.log10(lr), 6),
     }
@@ -206,13 +210,14 @@ def passes_gate(member, gate=GATE_REFERENCES) -> bool:
 # ---------------------------------------------------------------------------
 
 def rank_corpus(data, alpha=ALPHA, prior=PRIOR, manip=MANIP_DIST, deep_share=DEEP_SHARE,
-                edges=SURPLUS_EDGES, depth_edge=DEPTH_EDGE, bands=EXPECTED_BANDS,
-                pubs_bands=PUBS_BANDS, min_seats=MIN_SEATS, min_n=FALLBACK_MIN_N,
+                edges=SURPLUS_EDGES, depth_edge=DEPTH_EDGE, ranges=EXPECTED_RANGES,
+                pubs_ranges=PUBS_RANGES, min_seats=MIN_SEATS, min_n=FALLBACK_MIN_N,
                 gate=GATE_REFERENCES) -> list[dict]:
     """One row per member with at least `min_seats` seats, lowest weight of evidence
     (`woe`, W) first; `manip` is over the bins. Every seat in the corpus counts in the
     baseline."""
-    seats_of = {pid: [classify(s, edges, bands, pubs_bands, depth_edge) for s in member["seats"]]
+    seats_of = {pid: [classify(s, edges, ranges, pubs_ranges, depth_edge)
+                      for s in member["seats"]]
                 for pid, member in data["members"].items()}
     counts = state_counts(s for seats in seats_of.values() for s in seats)
     manip = manip_dist(manip, deep_share)
@@ -300,7 +305,7 @@ def print_breakdown(row, label) -> None:
         depth = "-" if d["depth"] is None else f"{d['depth']:.2f}"
         print(f"     {d['edition_key'][:24]:<24} {d['state']:<12} y={d['citations']:<4} "
               f"E={d['expected']:>7.2f} s={d['surplus']:>7.2f} d={depth:>5} "
-              f"[{d['rate_source']:<10} {d['band']:<19} {d['fallback_level']:<10}] "
+              f"[{d['rate_source']:<10} {d['covariate']:<19} {d['fallback_level']:<10}] "
               f"g={d['baseline_p']:.4f} LR={d['lr']:>6.3f} woe={d['woe']:>+7.3f}")
     if len(seats) > BREAKDOWN_PRINT_CAP:
         print(f"     ... (+{len(seats) - BREAKDOWN_PRINT_CAP} more seats)")
@@ -345,9 +350,9 @@ def main():
 
     print(f"Model: {data['model']} | alpha={ALPHA} | prior P(H=1)={PRIOR} | "
           f"MANIP_DIST={MANIP_DIST} | DEEP_SHARE={DEEP_SHARE}")
-    print(f"Surplus edges {SURPLUS_EDGES}, depth edge {DEPTH_EDGE}, expected bands "
-          f"{EXPECTED_BANDS}, publication bands {PUBS_BANDS} (peer rate), at least {MIN_SEATS} "
-          f"seats, FALLBACK_MIN_N={FALLBACK_MIN_N}")
+    print(f"Surplus edges {SURPLUS_EDGES}, depth edge {DEPTH_EDGE}, expected ranges "
+          f"{EXPECTED_RANGES}, publication ranges {PUBS_RANGES} (peer rate), at least "
+          f"{MIN_SEATS} seats, FALLBACK_MIN_N={FALLBACK_MIN_N}")
     print(f"Ungated: {len(rows)} members; {n_below_all} below threshold {REMAIN_THRESHOLD}.")
     print(f"Gated (a seat with more than {GATE_REFERENCES} references): {len(gated)} members; "
           f"{len(remaining)} below threshold {REMAIN_THRESHOLD}.")
@@ -363,8 +368,8 @@ def main():
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({"alpha": ALPHA, "prior": PRIOR, "manip_dist": MANIP_DIST,
                    "deep_share": DEEP_SHARE, "surplus_edges": SURPLUS_EDGES,
-                   "depth_edge": DEPTH_EDGE, "expected_bands": EXPECTED_BANDS,
-                   "pubs_bands": PUBS_BANDS,
+                   "depth_edge": DEPTH_EDGE, "expected_ranges": EXPECTED_RANGES,
+                   "pubs_ranges": PUBS_RANGES,
                    "min_seats": MIN_SEATS, "fallback_min_n": FALLBACK_MIN_N,
                    "gate_references": GATE_REFERENCES,
                    "remain_threshold": REMAIN_THRESHOLD,

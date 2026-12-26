@@ -63,31 +63,32 @@ def corpus(members):
 # --- the evidence ------------------------------------------------------------
 
 def test_bins():
-    print("\n-- surplus bins and bands --")
+    print("\n-- surplus bins and covariate ranges --")
     edges = EDGES
     check("below the first edge is typical",
           infer.surplus_bin(9.99, edges) == "typical" and infer.surplus_bin(-3, edges) == "typical")
     check("an edge belongs to the bin above it",
           [infer.surplus_bin(s, edges) for s in (10, 20, 40)] == ["mild", "high", "extreme"])
     check("the edges are a parameter", infer.surplus_bin(12, [15, 30, 60]) == "typical")
-    bands = [0.5, 2, 5]
-    check("band labels",
-          [infer.band_label(value, bands) for value in (0.1, 0.5, 1.9, 2, 5, 30)]
+    ranges = [0.5, 2, 5]
+    check("range labels",
+          [infer.range_label(value, ranges) for value in (0.1, 0.5, 1.9, 2, 5, 30)]
           == ["<0.5", "0.5-2", "0.5-2", "2-5", ">=5", ">=5"])
     s = classified(26, 1.0)
     check("classify takes the surplus y - E", approx(s["surplus"], 25.0))
-    check("...and bins it and expected", (s["state"], s["band"]) == ("high", "expected 0.5-2"))
+    check("...and bins it and expected",
+          (s["state"], s["covariate"]) == ("high", "expected 0.5-2"))
     check("the same surplus is the same bin whatever expected",
           classified(35, 10.0)["state"] == s["state"])
     check("classify leaves the seat itself alone", "state" not in seat(26, 1.0))
     peer = infer.classify(seat(7, 1.0, rate_source="peers", publications=60),
-                          pubs_bands=[15, 60, 180])
-    check("a seat with the peer rate takes the band of the member's publications",
-          peer["band"] == "pubs 60-180")
+                          pubs_ranges=[15, 60, 180])
+    check("a seat with the peer rate takes the member's publications as its covariate",
+          peer["covariate"] == "pubs 60-180")
     check("...whatever its expected",
           infer.classify(seat(7, 9.0, rate_source="peers", publications=60),
-                         pubs_bands=[15, 60, 180])["band"]
-          == peer["band"])
+                         pubs_ranges=[15, 60, 180])["covariate"]
+          == peer["covariate"])
 
 
 def test_depth():
@@ -145,7 +146,7 @@ def test_baseline_dist():
           level == "conference" and approx(baseline["extreme"], 1.5 / (1 + N_STATES * 0.5)))
     big = classified(12, 10.0, edition="conf/a/big")
     baseline, level = infer.baseline_dist(infer.state_counts(others + [big]), big, {}, min_n=1)
-    check("...and a seat in another band only against that band",
+    check("...and a seat in another range of E only against that range",
           level == "conference" and approx(baseline["typical"], 1.5 / (1 + N_STATES * 0.5)))
     prolific = classified(60, 1.0, rate_source="peers", edition="conf/a/prolific",
                           publications=500)
